@@ -312,6 +312,7 @@ export interface ParsedCondition {
   servings: number;
   tags: string[];
   excludeTags?: string[];
+  keywords?: string[];
   maxBudget: number | null;
   maxMinutes: number | null;
   unknownTokens: string[];

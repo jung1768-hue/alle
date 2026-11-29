@@ -293,6 +293,73 @@ const MEDIUM_TAGS = new Set([
   '양식',
 ]);
 
+export const ALL_FOOD_TAGS = [
+  '얼큰한',
+  '국물',
+  '담백한',
+  '순한맛',
+  '바삭한',
+  '달달한',
+  '해장',
+  '다이어트',
+  '고기',
+  '해물',
+  '치킨',
+  '중식',
+  '마라',
+  '짜장',
+  '짬뽕',
+  '탕수육',
+  '일식',
+  '돈까스',
+  '초밥',
+  '회',
+  '피자',
+  '양식',
+  '버거',
+  '파스타',
+  '샐러드',
+  '포케',
+  '분식',
+  '떡볶이',
+  '김밥',
+  '라면',
+  '만두',
+  '야식',
+  '족발',
+  '보쌈',
+  '전',
+  '카페',
+  '커피',
+  '디저트',
+  '케이크',
+  '크로플',
+  '음료',
+  '편의점',
+  '도시락',
+  '간편식',
+  '생필품',
+  '간식',
+  '한식',
+  '국밥',
+  '갈비탕',
+  '찜갈비',
+  '김치찌개',
+  '순두부',
+  '찌개',
+  '제육',
+  '덮밥',
+  '면',
+  '비빔밥',
+  '육회',
+  '갈비',
+  '치즈',
+  '든든한',
+  '깔끔한',
+  '시원한',
+  '가성비',
+] as const;
+
 export const DISH_CATEGORY_TAGS = new Set([
   ...SPECIFIC_TAGS,
   '중식',
@@ -518,7 +585,7 @@ export function parseConditionInput(rawInput: string): ParsedCondition {
   };
 
   const nonSpicyPattern =
-    /(안\s*매운\s*(?:거|건|것|게)?|안\s*맵게|맵지\s*않\S*|매운\s*(?:거|건|것|게|음식|메뉴)?\s*(?:빼고|말고|제외하고|제외|싫\S*))/g;
+    /(안\s*매운\s*(?:거|건|것|게)?|안\s*맵(?:게|고|지|다|죠|네)?|맵지\s*않\S*|매운\s*(?:거|건|것|게|음식|메뉴)?\s*(?:빼고|말고|제외하고|제외|싫\S*))/g;
   if (nonSpicyPattern.test(working)) {
     addExcludeTag('얼큰한');
     addTags(['순한맛']);
@@ -739,7 +806,19 @@ export function evaluateRecommendations(
     }
 
     const searchableMenuName = menu.name.toLowerCase();
+    const searchableDesc = menu.description.toLowerCase();
+    const searchableStoreName = store.name.toLowerCase();
     const searchableTagSet = new Set(menu.tags);
+    const keywords = (condition.keywords ?? [])
+      .map((k) => k.trim().toLowerCase())
+      .filter((k) => k.length >= 2);
+    const keywordHit = keywords.some(
+      (kw) =>
+        searchableMenuName.includes(kw) ||
+        searchableDesc.includes(kw) ||
+        searchableStoreName.includes(kw) ||
+        menu.tags.some((t) => t.toLowerCase().includes(kw))
+    );
 
     for (const exTag of excludeTags) {
       const hitSpicy =
@@ -755,8 +834,14 @@ export function evaluateRecommendations(
       return false;
     });
 
-    if (condition.tags.length > 0 && matchedTags.length === 0) {
+    if (condition.tags.length > 0 && matchedTags.length === 0 && !keywordHit) {
       reasons.push(`요청 태그(${condition.tags.join(', ')}) 미일치`);
+    } else if (
+      condition.tags.length === 0 &&
+      keywords.length > 0 &&
+      !keywordHit
+    ) {
+      reasons.push(`요청 키워드(${keywords.join(', ')}) 미일치`);
     }
 
     if (condition.unknownTokens.length > 0) {
@@ -767,7 +852,7 @@ export function evaluateRecommendations(
           store.name.includes(tok) ||
           menu.tags.some((t) => t.includes(tok))
       );
-      if (!directMatch && matchedTags.length === 0) {
+      if (!directMatch && matchedTags.length === 0 && !keywordHit) {
         reasons.push(`미확인 키워드('${condition.unknownTokens.join(', ')}') 미일치`);
       }
     }
@@ -808,8 +893,20 @@ export function evaluateRecommendations(
       }
     }
 
-    if (rawLower.length >= 2 && store.name.toLowerCase().includes(rawLower)) {
+    if (
+      rawLower.length >= 2 &&
+      (searchableStoreName.includes(rawLower) ||
+        rawLower.includes(searchableStoreName))
+    ) {
       score += 10;
+    }
+
+    for (const kw of keywords) {
+      if (searchableMenuName.includes(kw) || searchableStoreName.includes(kw)) {
+        score += 10;
+      } else if (searchableDesc.includes(kw)) {
+        score += 5;
+      }
     }
 
     // Small boost for higher rating & faster delivery

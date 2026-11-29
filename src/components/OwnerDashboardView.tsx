@@ -58,7 +58,7 @@ import {
   extractMenusFromImageWithAI,
   parseOwnerVoiceCommandWithAI,
 } from '../utils/gemini';
-import { startKoreanVoiceInput } from '../utils/voice';
+import { startKoreanVoiceInput, type StopVoiceFn } from '../utils/voice';
 import { B2BStatementModal } from './B2BStatementModal';
 
 interface OwnerDashboardViewProps {
@@ -231,7 +231,7 @@ export function OwnerDashboardView({
   const [commandFeedback, setCommandFeedback] = useState<string | null>(null);
   const [isKitchenListening, setIsKitchenListening] = useState(false);
   const [isCommandProcessing, setIsCommandProcessing] = useState(false);
-  const stopKitchenVoiceRef = useRef<(() => void) | null>(null);
+  const stopKitchenVoiceRef = useRef<StopVoiceFn | null>(null);
 
   const [newMenuStoreId, setNewMenuStoreId] = useState(stores[0]?.id ?? 's1');
   const [newMenuLine, setNewMenuLine] = useState(
@@ -794,12 +794,21 @@ export function OwnerDashboardView({
 
   const handleKitchenVoice = () => {
     if (isKitchenListening) {
-      stopKitchenVoiceRef.current?.();
-      setIsKitchenListening(false);
+      if (commandInput.trim()) {
+        stopKitchenVoiceRef.current?.({ flush: true });
+      } else {
+        stopKitchenVoiceRef.current?.();
+        setIsKitchenListening(false);
+      }
       return;
     }
     setIsKitchenListening(true);
     stopKitchenVoiceRef.current = startKoreanVoiceInput({
+      singleUtterance: true,
+      utterancePauseMs: 1650,
+      onInterim: (text) => {
+        setCommandInput(text);
+      },
       onTranscript: (text) => {
         setIsKitchenListening(false);
         setCommandInput(text);

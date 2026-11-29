@@ -49,7 +49,7 @@ import {
   isStoreDeliverableToLocation,
 } from '../utils/parser';
 import { calculateStoreDeliveryFee } from '../utils/pricing';
-import { startKoreanVoiceInput } from '../utils/voice';
+import { startKoreanVoiceInput, type StopVoiceFn } from '../utils/voice';
 import { AlleBotIllustration, BARO_PARTNER_GEAR_SRC } from './AlleBrand';
 import { FoodImage } from './FoodImage';
 import { MenuDetailReviewModal } from './MenuDetailReviewModal';
@@ -314,10 +314,11 @@ export function ConditionHome({
   const [detailMenuId, setDetailMenuId] = useState<string | null>(null);
   const [showVoiceFallback, setShowVoiceFallback] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [interimTranscript, setInterimTranscript] = useState('');
   const [weatherMode, setWeatherMode] = useState<WeatherMode>(() =>
     getDefaultWeatherMode()
   );
-  const stopVoiceRef = useRef<(() => void) | null>(null);
+  const stopVoiceRef = useRef<StopVoiceFn | null>(null);
 
   const nowHour = useMemo(() => new Date().getHours(), []);
   const timeSlot = useMemo(() => getTimeSlotContext(nowHour), [nowHour]);
@@ -699,24 +700,38 @@ export function ConditionHome({
 
   const handleVoiceTrigger = () => {
     if (isListening) {
-      stopVoiceRef.current?.();
-      setIsListening(false);
+      if (interimTranscript.trim()) {
+        stopVoiceRef.current?.({ flush: true });
+      } else {
+        stopVoiceRef.current?.();
+        setIsListening(false);
+      }
+      setInterimTranscript('');
       return;
     }
 
     setShowVoiceFallback(false);
+    setInterimTranscript('');
     setIsListening(true);
     stopVoiceRef.current = startKoreanVoiceInput({
+      singleUtterance: true,
+      utterancePauseMs: 1650,
+      onInterim: (text) => {
+        setInterimTranscript(text);
+      },
       onTranscript: (text) => {
+        setInterimTranscript('');
         onRawInputChange?.(text);
         setIsListening(false);
         onOpenAiChat(text);
       },
       onUnavailableOrError: () => {
+        setInterimTranscript('');
         setIsListening(false);
         setShowVoiceFallback(true);
       },
       onEnd: () => {
+        setInterimTranscript('');
         setIsListening(false);
       },
     });
@@ -800,7 +815,9 @@ export function ConditionHome({
               </span>
               <span>
                 {isListening
-                  ? '듣고 있어요 · 누르면 중지'
+                  ? interimTranscript.trim()
+                    ? '듣고 있어요 · 누르면 전송'
+                    : '듣고 있어요 · 편하게 말하세요'
                   : '말해서 바로 주문하기'}
               </span>
             </button>
@@ -832,6 +849,12 @@ export function ConditionHome({
               </button>
             </form>
           </div>
+
+          {isListening && interimTranscript.trim() && (
+            <div className="mt-3 px-4 py-2.5 rounded-2xl bg-white/[0.14] border border-white/25 text-white text-[14.5px] sm:text-[15.5px] font-semibold leading-snug break-keep">
+              “{interimTranscript}”
+            </div>
+          )}
 
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <span className="text-[14px] font-bold text-[#A5D5C0] shrink-0">

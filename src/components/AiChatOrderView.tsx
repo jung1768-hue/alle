@@ -42,6 +42,7 @@ import {
 import { PlatformCategoryId } from '../utils/categories';
 import {
   buildRuleReviewSummary,
+  type ChatTurnUnderstanding,
   checkServerGeminiAvailable,
   hasGeminiApiKey,
   parseConditionWithAI,
@@ -70,6 +71,7 @@ import {
   speakKoreanText,
   startKoreanVoiceInput,
   stopSpeaking,
+  type StopVoiceFn,
 } from '../utils/voice';
 import { AlleBotIllustration } from './AlleBrand';
 import { FoodImage } from './FoodImage';
@@ -613,12 +615,13 @@ export function AiChatOrderView({
     useState<RecommendedSpotlightState | null>(null);
   const spotlightPillRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const checkoutEditPanelRef = useRef<HTMLDivElement | null>(null);
-  const stopVoiceRef = useRef<(() => void) | null>(null);
+  const stopVoiceRef = useRef<StopVoiceFn | null>(null);
   const bottomAnchorRef = useRef<HTMLDivElement | null>(null);
   const latestTurnStartRef = useRef<HTMLDivElement | null>(null);
   const lastSpokenMsgIdRef = useRef<string | null>(null);
   const lastSpotlightMsgIdRef = useRef<string | null>(null);
   const didInitialGreetRef = useRef(false);
+  const didRunInitialPromptRef = useRef(false);
   const keepSpeechOnUnmountRef = useRef(false);
   const autoListenTimerRef = useRef<number | null>(null);
   const restartListenTimerRef = useRef<number | null>(null);
@@ -657,46 +660,7 @@ export function AiChatOrderView({
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     const seedQuery = initialPrompt?.trim();
     if (seedQuery) {
-      const parsed = parseConditionInput(seedQuery);
-      const evaluated = evaluateRecommendations(parsed, stores, menus, activeLocation);
-      const topMatches = evaluated.matches.slice(0, 3);
-      let reply = '';
-      let spokenText: string | undefined;
-      if (parsed.needsConfirmation && parsed.unknownTokens.length > 0) {
-        reply = `말씀하신 ‘${parsed.unknownTokens.join(
-          ', '
-        )}’ 느낌을 가장 잘 맞추기 위해 아래에서 원하시는 맛을 한 번만 골라주세요.`;
-        spokenText = `말씀하신 ${parsed.unknownTokens.join(', ')} 느낌에 가장 가까운 맛을 화면에서 골라주세요.`;
-      } else if (topMatches.length === 0) {
-        reply =
-          '말씀해 주신 조건에 모두 맞는 메뉴가 지금 바로 보이지 않아요. 예산이나 시간을 조금 넓혀서 다시 찾아볼까요?';
-      } else {
-        const best = topMatches[0];
-        reply = `추천 메뉴 ${topMatches.length}곳을 찾았어요.`;
-        spokenText = `${best.store.name}의 ${best.menu.name} 외 ${Math.max(0, topMatches.length - 1)}곳을 찾았어요. 1순위는 배달비 포함 ${formatWon(best.estimatedTotal)}, 약 ${best.effectiveMinutes}분 도착입니다. 이 메뉴로 주문할까요, 다른 메뉴도 들어보실래요?`;
-      }
-      return [
-        {
-          id: 'init-user',
-          sender: 'user',
-          text: seedQuery,
-        },
-        {
-          id: 'init-bot',
-          sender: 'bot',
-          text: reply,
-          spokenText,
-          parsed,
-          matchedMenuIds: topMatches.map((m) => m.menu.id),
-          servings: parsed.servings,
-          stagedMenuId:
-            !parsed.needsConfirmation && topMatches.length > 0
-              ? topMatches[0].menu.id
-              : undefined,
-          isEmptyRelaxPrompt:
-            !parsed.needsConfirmation && topMatches.length === 0,
-        },
-      ];
+      return [];
     }
 
     const defaultParsed = parseConditionInput(
@@ -875,7 +839,7 @@ export function AiChatOrderView({
     let lastErrCode = '';
     stopVoiceRef.current = startKoreanVoiceInput({
       continuous: true,
-      utterancePauseMs: 1350,
+      utterancePauseMs: 1750,
       onInterim: (text) => {
         const cleaned = text.trim();
         if (!cleaned || isLikelyAmbientNoise(cleaned)) {
@@ -931,6 +895,12 @@ export function AiChatOrderView({
           }
           return;
         }
+        shouldContinueListeningRef.current = false;
+        clearAutoListenTimer();
+        clearRestartListenTimer();
+        stopVoiceRef.current?.();
+        setIsListening(false);
+        isListeningRef.current = false;
         void runChatQueryRef.current(cleaned);
       },
       onErrorCode: (err) => {
@@ -1178,7 +1148,12 @@ export function AiChatOrderView({
   }, [messages, voiceReplyEnabled]);
 
   useEffect(() => {
-    if (!didInitialGreetRef.current && voiceReplyEnabledRef.current) {
+    const seedQuery = initialPrompt?.trim();
+    if (seedQuery && !didRunInitialPromptRef.current) {
+      didRunInitialPromptRef.current = true;
+      didInitialGreetRef.current = true;
+      void runChatQueryRef.current(seedQuery);
+    } else if (!didInitialGreetRef.current && voiceReplyEnabledRef.current) {
       didInitialGreetRef.current = true;
       const last = messages[messages.length - 1];
       if (last && last.sender === 'bot') {
@@ -1552,7 +1527,7 @@ export function AiChatOrderView({
 
   const runChatQuery = async (rawText: string) => {
     const trimmed = rawText.trim();
-    if (!trimmed || isAnalyzing) return;
+    if (!trimmed || isAnalyzing || isAnalyzingRef.current) return;
 
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
@@ -1560,6 +1535,7 @@ export function AiChatOrderView({
       text: trimmed,
     };
 
+    // 1. System / Voice UI shortcuts (always instant, no AI needed)
     if (/^(초기화|처음부터|새로\s*시작|새\s*대화)/.test(trimmed)) {
       const defaultParsed = parseConditionInput(
         '성인 2명, 얼큰한 국물, 총액 25,000원 이하, 30분 이내'
@@ -1592,7 +1568,6 @@ export function AiChatOrderView({
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
 
-    // Voice control commands (stop mic / repeat)
     if (/(마이크\s*꺼|그만\s*들|조용히\s*해|음성\s*꺼)/.test(trimmed)) {
       shouldContinueListeningRef.current = false;
       clearAutoListenTimer();
@@ -1648,7 +1623,8 @@ export function AiChatOrderView({
       )
     ) {
       setRecommendedSpotlight(null);
-      const closeReply = '추천 창을 닫았어요. 채팅에서 다른 메뉴를 보거나 이어서 말씀해 주세요.';
+      const closeReply =
+        '추천 창을 닫았어요. 채팅에서 다른 메뉴를 보거나 이어서 말씀해 주세요.';
       setMessages((prev) => [
         ...prev,
         {
@@ -1659,15 +1635,6 @@ export function AiChatOrderView({
           aiSource: 'rule',
         },
       ]);
-      return;
-    }
-
-    if (
-      recommendedSpotlight &&
-      recommendedSpotlight.menuIds.length > 1 &&
-      /(다음\s*메뉴|다음\s*거|넘겨\s*줘|옆에\s*거)/.test(trimmed)
-    ) {
-      switchSpotlightIndex(recommendedSpotlight.activeIndex + 1);
       return;
     }
 
@@ -1687,7 +1654,8 @@ export function AiChatOrderView({
       draft: VoiceCheckoutDraft,
       text: string,
       spokenText: string,
-      panel: CheckoutEditPanel = 'none'
+      panel: CheckoutEditPanel = 'none',
+      source: 'gemini' | 'rule' = 'rule'
     ) => {
       setVoiceCheckoutDraft(draft);
       setActiveCheckoutEditPanel(panel);
@@ -1700,414 +1668,370 @@ export function AiChatOrderView({
           spokenText,
           stagedMenuId: draft.menuId,
           checkoutDraftSnapshot: draft,
-          aiSource: 'rule',
+          aiSource: source,
         },
       ]);
     };
 
-    // Conversational focus & selection for checkout fields (수량, 옵션, 결제수단, 배송방식, 메뉴 추가)
-    if (voiceCheckoutDraft) {
-      const curSummary = buildVoiceCheckoutSummary(voiceCheckoutDraft);
-      if (curSummary) {
-        const otherStoreMenus = (
-          menusByStore.get(curSummary.store.id) ?? []
-        ).filter(
-          (m) =>
-            m.id !== curSummary.menu.id && !m.isSoldOut && m.stock >= 1
+    const getOtherStoreMenusFor = (storeId: string, mainMenuId: string) =>
+      (menusByStore.get(storeId) ?? []).filter(
+        (m) => m.id !== mainMenuId && !m.isSoldOut && m.stock >= 1
+      );
+
+    const applyCheckoutMutations = (
+      baseDraft: VoiceCheckoutDraft,
+      aiTurn: ChatTurnUnderstanding,
+      menu: MenuItem,
+      storeOtherMenus: MenuItem[]
+    ): VoiceCheckoutDraft => {
+      let nextServings = baseDraft.servings;
+      if (typeof aiTurn.servings === 'number' && aiTurn.servings >= 1) {
+        nextServings = Math.min(
+          Math.max(1, Math.round(aiTurn.servings)),
+          Math.max(1, menu.stock)
         );
-        const cleanInput = trimmed.replace(/\s+/g, '').toLowerCase();
-        const isSearchIntent = /(추천|찾아|검색|보여\s*줘|다른\s*음식)/.test(trimmed);
+        setStagedServings((prev) => ({ ...prev, [menu.id]: nextServings }));
+      }
 
-        // A. Close active inline panel
-        if (
-          activeCheckoutEditPanel !== 'none' &&
-          /^(완료|다\s*골랐|됐어|닫아|그만|확인)$/.test(trimmed)
-        ) {
-          const spoken = `네, 반영된 내용으로 총 ${formatWon(curSummary.finalTotal)} 바로 결제할까요?`;
-          replyWithCheckoutDraft(
-            voiceCheckoutDraft,
-            `${spoken} (예: "네, 결제해줘", "결제 수단", "배송방식")`,
-            spoken,
-            'none'
+      const validOptionIds = new Set(menu.options.map((o) => o.id));
+      const removeOptSet = new Set(aiTurn.optionIdsToRemove ?? []);
+      const addOptIds = (aiTurn.optionIdsToAdd ?? []).filter((id) =>
+        validOptionIds.has(id)
+      );
+      const nextOptionIds = Array.from(
+        new Set([
+          ...(baseDraft.selectedOptionIds ?? []).filter(
+            (id) => !removeOptSet.has(id)
+          ),
+          ...addOptIds,
+        ])
+      );
+      if (addOptIds.length > 0 || removeOptSet.size > 0) {
+        setStagedOptions((prev) => ({ ...prev, [menu.id]: nextOptionIds }));
+      }
+
+      const validExtraMap = new Map(storeOtherMenus.map((m) => [m.id, m]));
+      const removeExtraSet = new Set(aiTurn.extraMenuIdsToRemove ?? []);
+      let nextExtras = [...(baseDraft.extraItems ?? [])].filter(
+        (it) => !removeExtraSet.has(it.menuId)
+      );
+      for (const extraId of aiTurn.extraMenuIdsToAdd ?? []) {
+        const extraMenu = validExtraMap.get(extraId);
+        if (!extraMenu) continue;
+        const existingIdx = nextExtras.findIndex((it) => it.menuId === extraId);
+        if (existingIdx === -1) {
+          nextExtras.push({
+            menuId: extraId,
+            quantity: 1,
+            selectedOptionIds: [],
+          });
+        } else {
+          nextExtras = nextExtras.map((it, idx) =>
+            idx === existingIdx
+              ? {
+                  ...it,
+                  quantity: Math.min(extraMenu.stock, it.quantity + 1),
+                }
+              : it
           );
-          return;
         }
+      }
 
-        // B. 배송방식 (select or focus)
-        const directDelivery = detectDeliveryMethodFromSpeech(trimmed);
-        const ordinalDeliveryIdx =
-          activeCheckoutEditPanel === 'delivery'
-            ? extractOrdinalIndex(trimmed, DELIVERY_METHOD_OPTIONS.length)
-            : null;
-        const chosenDelivery =
-          directDelivery ??
-          (ordinalDeliveryIdx !== null
-            ? DELIVERY_METHOD_OPTIONS[ordinalDeliveryIdx].id
-            : null);
+      return {
+        ...baseDraft,
+        servings: nextServings,
+        selectedOptionIds: nextOptionIds,
+        extraItems: nextExtras,
+        deliveryMethod: aiTurn.deliveryMethod ?? baseDraft.deliveryMethod,
+        paymentMethod: aiTurn.paymentMethod ?? baseDraft.paymentMethod,
+        customerNote:
+          typeof aiTurn.customerNote === 'string' && aiTurn.customerNote.trim()
+            ? aiTurn.customerNote.trim()
+            : baseDraft.customerNote,
+      };
+    };
 
-        if (chosenDelivery) {
-          const updated: VoiceCheckoutDraft = {
-            ...voiceCheckoutDraft,
-            deliveryMethod: chosenDelivery,
-          };
-          const nextSummary = buildVoiceCheckoutSummary(updated);
-          const meta = getDeliveryMethodMeta(chosenDelivery);
-          const totalText = nextSummary
-            ? formatWon(nextSummary.finalTotal)
-            : formatWon(curSummary.finalTotal);
-          const spoken = `${meta.label}(으)로 바꿨어요. 배달비 포함 총 ${totalText}입니다. 이대로 바로 결제할까요?`;
-          replyWithCheckoutDraft(
-            updated,
-            `${spoken} (예: "네, 결제해줘", "결제 수단", "수량")`,
-            spoken,
-            'none'
+    const sortMatchesByPivot = (
+      matches: ReturnType<typeof evaluateRecommendations>['matches'],
+      sortKind: 'cheaper' | 'faster' | 'top_rated' | 'low_fee'
+    ) => {
+      const sorted = [...matches];
+      if (sortKind === 'cheaper') {
+        sorted.sort((a, b) => a.estimatedTotal - b.estimatedTotal);
+      } else if (sortKind === 'low_fee') {
+        sorted.sort(
+          (a, b) =>
+            a.deliveryFee - b.deliveryFee || a.estimatedTotal - b.estimatedTotal
+        );
+      } else if (sortKind === 'faster') {
+        sorted.sort((a, b) => a.effectiveMinutes - b.effectiveMinutes);
+      } else {
+        sorted.sort(
+          (a, b) =>
+            (b.store.rating ?? 4.8) - (a.store.rating ?? 4.8) ||
+            (b.store.reviewCount ?? 0) - (a.store.reviewCount ?? 0)
+        );
+      }
+      return sorted;
+    };
+
+    const handleSpecialRoute = (
+      route:
+        | 'events'
+        | 'closing_sale'
+        | 'errand'
+        | 'b2b'
+        | 'relay_coupon'
+        | 'store_menus',
+      customReply?: string,
+      source: 'gemini' | 'rule' = 'rule'
+    ): boolean => {
+      if (route === 'store_menus' && activeStore) {
+        const storeOtherMenus = (menusByStore.get(activeStore.id) ?? []).filter(
+          (m) => !m.isSoldOut && m.stock > 0
+        );
+        if (storeOtherMenus.length > 0) {
+          const previewText = storeOtherMenus
+            .slice(0, 4)
+            .map((m) => `${m.name}(${formatWon(getEffectiveMenuPrice(m))})`)
+            .join(', ');
+          const replyText =
+            customReply ??
+            `${activeStore.name}에는 총 ${storeOtherMenus.length}개 메뉴가 있어요: ${previewText}. 아래 카드나 '가게 메뉴' 버튼으로 함께 담아보세요!`;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `b-storemenus-${Date.now() + 1}`,
+              sender: 'bot',
+              text: replyText,
+              spokenText: replyText,
+              matchedMenuIds: storeOtherMenus.slice(0, 4).map((m) => m.id),
+              stagedMenuId: activeMenu?.id ?? storeOtherMenus[0].id,
+              servings: 1,
+              aiSource: source,
+            },
+          ]);
+          return true;
+        }
+      }
+
+      if (route === 'events') {
+        const eventStoreIds = new Set([
+          ...Array.from(activePromoByStore.keys()),
+          ...Array.from(activeCouponByStore.keys()),
+        ]);
+        const candidateEventMenus = menus.filter((m) => {
+          const st = storeMap.get(m.storeId);
+          if (!st || !st.isOpen || m.isSoldOut || m.stock <= 0) return false;
+          const hasOffer =
+            eventStoreIds.has(st.id) || (m.closingDiscountPercent ?? 0) > 0;
+          if (!hasOffer) return false;
+          return (
+            !hasDeliverableInArea ||
+            isStoreDeliverableToLocation(st, activeLocation)
           );
-          return;
-        }
-        if (/(배송\s*방식|배달\s*방식|배송\s*바꿔|배송\s*변경|배달\s*바꿔|배송\s*선택)/.test(trimmed)) {
-          const text =
-            '배송 방식을 열어드렸어요. 예: "동네 파트너", "자동 묶음배송", "한집 빠른배송" 또는 "2번"처럼 말씀해 보세요.';
-          const spoken =
-            '배송 방식을 열어드렸어요. 동네 파트너 배송, 자동 묶음배송, 한집 빠른배송 중 어떤 걸로 하실까요?';
-          replyWithCheckoutDraft(voiceCheckoutDraft, text, spoken, 'delivery');
-          return;
-        }
-
-        // C. 결제 수단 (select or focus)
-        const directPayment = detectPaymentMethodFromSpeech(trimmed);
-        const ordinalPaymentIdx =
-          activeCheckoutEditPanel === 'payment'
-            ? extractOrdinalIndex(trimmed, paymentOptions.length)
-            : null;
-        const chosenPayment =
-          directPayment ??
-          (ordinalPaymentIdx !== null
-            ? paymentOptions[ordinalPaymentIdx].id
-            : null);
-
-        if (chosenPayment) {
-          const updated: VoiceCheckoutDraft = {
-            ...voiceCheckoutDraft,
-            paymentMethod: chosenPayment,
-          };
-          if (/(결제\s*해|결제\s*완료|주문\s*해|진행\s*해)/.test(trimmed)) {
-            executeVoiceOrder(updated);
-            return;
-          }
-          const nextSummary = buildVoiceCheckoutSummary(updated);
-          const payOpt =
-            paymentOptions.find((p) => p.id === chosenPayment) ??
-            paymentOptions[0];
-          const totalText = nextSummary
-            ? formatWon(nextSummary.finalTotal)
-            : formatWon(curSummary.finalTotal);
-          const spoken = `${payOpt.label}(으)로 바꿨어요. 총 ${totalText} 바로 결제할까요?`;
-          replyWithCheckoutDraft(
-            updated,
-            `${spoken} (예: "네, 결제해줘", "배송방식", "수량")`,
-            spoken,
-            'none'
-          );
-          return;
-        }
-        if (/(결제\s*수단|결제\s*방법|결제\s*방식|결제\s*바꿔|결제\s*변경)/.test(trimmed)) {
-          const text =
-            '결제 수단을 열어드렸어요. 예: "토스페이", "네이버페이", "등록카드" 또는 "2번"처럼 말씀해 보세요.';
-          const spoken =
-            '결제 수단을 열어드렸어요. 카카오페이, 토스페이, 네이버페이, 등록카드 중에서 편한 걸 말씀해 주세요.';
-          replyWithCheckoutDraft(voiceCheckoutDraft, text, spoken, 'payment');
-          return;
-        }
-
-        // D. 메뉴 추가 (select or focus)
-        const ordinalExtraIdx =
-          activeCheckoutEditPanel === 'extras'
-            ? extractOrdinalIndex(trimmed, Math.min(4, otherStoreMenus.length))
-            : null;
-        const namedExtra =
-          ordinalExtraIdx !== null
-            ? otherStoreMenus[ordinalExtraIdx]
-            : otherStoreMenus.find((m) => {
-                const cleanName = m.name.replace(/\s+/g, '').toLowerCase();
+        });
+        const fallbackEventMenus =
+          candidateEventMenus.length > 0
+            ? candidateEventMenus
+            : menus.filter((m) => {
+                const st = storeMap.get(m.storeId);
                 return (
-                  cleanInput.includes(cleanName) ||
-                  (cleanInput.length >= 2 && cleanName.includes(cleanInput))
+                  Boolean(st?.isOpen) &&
+                  !m.isSoldOut &&
+                  m.stock > 0 &&
+                  (eventStoreIds.has(m.storeId) ||
+                    (m.closingDiscountPercent ?? 0) > 0)
                 );
               });
-
-        if (namedExtra && !isSearchIntent) {
-          const isRemove = /(빼|제외|취소|삭제)/.test(trimmed);
-          const list = voiceCheckoutDraft.extraItems ?? [];
-          const existingIdx = list.findIndex((it) => it.menuId === namedExtra.id);
-          let nextExtras: CartLineItem[];
-          if (isRemove) {
-            nextExtras =
-              existingIdx === -1
-                ? list
-                : list
-                    .map((it, idx) =>
-                      idx === existingIdx
-                        ? { ...it, quantity: it.quantity - 1 }
-                        : it
-                    )
-                    .filter((it) => it.quantity > 0);
-          } else {
-            nextExtras =
-              existingIdx === -1
-                ? [
-                    ...list,
-                    {
-                      menuId: namedExtra.id,
-                      quantity: 1,
-                      selectedOptionIds: [],
-                    },
-                  ]
-                : list.map((it, idx) =>
-                    idx === existingIdx
-                      ? {
-                          ...it,
-                          quantity: Math.min(namedExtra.stock, it.quantity + 1),
-                        }
-                      : it
-                  );
-          }
-          const updated: VoiceCheckoutDraft = {
-            ...voiceCheckoutDraft,
-            extraItems: nextExtras,
-          };
-          const nextSummary = buildVoiceCheckoutSummary(updated);
-          const totalText = nextSummary
-            ? formatWon(nextSummary.finalTotal)
-            : formatWon(curSummary.finalTotal);
-          const lineCount = nextSummary?.resolvedLines.length ?? 1;
-          const spoken = isRemove
-            ? `${namedExtra.name}을(를) 뺐어요. 총 ${totalText} 바로 결제할까요?`
-            : `${namedExtra.name}을(를) 함께 담았어요. 총 ${lineCount}종 ${totalText}입니다. 더 추가할까요, 바로 결제할까요?`;
-          replyWithCheckoutDraft(
-            updated,
-            `${spoken} (예: "네, 결제해줘", "메뉴 추가")`,
-            spoken,
-            'none'
-          );
-          return;
+        const topEventMenus = fallbackEventMenus.slice(0, 3);
+        if (topEventMenus.length > 0) {
+          const firstM = topEventMenus[0];
+          const firstSt = storeMap.get(firstM.storeId);
+          const evSpoken =
+            customReply ??
+            `${firstSt?.name ?? '인기 매장'} 등 가게 이벤트·쿠폰 혜택이 적용되는 메뉴 ${topEventMenus.length}곳을 찾았어요. 바로 주문할까요?`;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `b-event-${Date.now() + 1}`,
+              sender: 'bot',
+              text:
+                customReply ??
+                `점주 자체 이벤트·쿠폰 또는 마감 할인이 진행 중인 가게 ${topEventMenus.length}곳을 찾았어요! 착한가격(매장 동일가)에 추가 혜택까지 받으실 수 있습니다.`,
+              spokenText: evSpoken,
+              matchedMenuIds: topEventMenus.map((m) => m.id),
+              servings: 1,
+              stagedMenuId: topEventMenus[0].id,
+              aiSource: source,
+            },
+          ]);
+          return true;
         }
-        if (/(메뉴\s*추가|다른\s*메뉴|추가\s*메뉴|사이드\s*추가|더\s*담)/.test(trimmed)) {
-          if (otherStoreMenus.length > 0) {
-            const topNames = otherStoreMenus
-              .slice(0, 3)
-              .map((m) => m.name)
-              .join(', ');
-            const text = `${curSummary.store.name}의 추가 메뉴를 열어드렸어요. 예: "${otherStoreMenus[0].name}", "1번"처럼 말씀해 보세요.`;
-            const spoken = `${curSummary.store.name}의 추가 메뉴를 열어드렸어요. ${topNames} 중에서 어떤 메뉴를 담을까요?`;
-            replyWithCheckoutDraft(voiceCheckoutDraft, text, spoken, 'extras');
-          } else {
-            const spoken = `${curSummary.store.name}에 함께 추가할 다른 메뉴가 없어요. 이대로 바로 결제할까요?`;
-            replyWithCheckoutDraft(
-              voiceCheckoutDraft,
-              `${spoken} (예: "네, 결제해줘", "배송방식")`,
-              spoken,
-              'none'
-            );
-          }
-          return;
-        }
+      }
 
-        // E. 수량 & 옵션 (select or focus)
-        if (!isSearchIntent) {
-          const explicitQty = extractExplicitQuantity(trimmed);
-          const bareQtyMatch =
-            activeCheckoutEditPanel === 'options'
-              ? trimmed.match(/^(\d{1,2})$/)
-              : null;
-          const isStepUp =
-            /(수량\s*늘|수량\s*올|하나\s*더|한\s*개\s*더|1인분\s*더)/.test(trimmed) ||
-            (activeCheckoutEditPanel === 'options' && /^(더|늘려|추가|\+)$/.test(trimmed));
-          const isStepDown =
-            /(수량\s*줄|수량\s*내|하나\s*빼|한\s*개\s*빼|하나\s*줄)/.test(trimmed) ||
-            (activeCheckoutEditPanel === 'options' && /^(줄여|빼|-)$/.test(trimmed));
-
-          const targetQty =
-            explicitQty ??
-            (bareQtyMatch ? parseInt(bareQtyMatch[1], 10) : null) ??
-            (isStepUp
-              ? voiceCheckoutDraft.servings + 1
-              : isStepDown
-                ? voiceCheckoutDraft.servings - 1
-                : null);
-
-          if (targetQty !== null && targetQty >= 1 && targetQty <= 20) {
-            const clampedQty = Math.min(
-              Math.max(1, targetQty),
-              Math.max(1, curSummary.menu.stock)
-            );
-            setStagedServings((prev) => ({
-              ...prev,
-              [curSummary.menu.id]: clampedQty,
-            }));
-            const updated: VoiceCheckoutDraft = {
-              ...voiceCheckoutDraft,
-              servings: clampedQty,
-            };
-            const nextSummary = buildVoiceCheckoutSummary(updated);
-            const totalText = nextSummary
-              ? formatWon(nextSummary.finalTotal)
-              : formatWon(curSummary.finalTotal);
-            const spoken = `${curSummary.menu.name} ${clampedQty}인분으로 변경했어요. 총 ${totalText} 바로 결제할까요?`;
-            replyWithCheckoutDraft(
-              updated,
-              `${spoken} (예: "네, 결제해줘", "결제 수단", "배송방식")`,
-              spoken,
-              'none'
-            );
-            return;
-          }
-
-          const clearOptions = /(옵션\s*빼|옵션\s*없|기본으로|옵션\s*초기화)/.test(
-            trimmed
-          );
-          const ordinalOptionIdx =
-            activeCheckoutEditPanel === 'options'
-              ? extractOrdinalIndex(trimmed, curSummary.menu.options.length)
-              : null;
-          const matchedOptions = curSummary.menu.options.filter((opt, idx) => {
-            if (ordinalOptionIdx === idx) return true;
-            const cleanOpt = opt.name.replace(/\s+/g, '').toLowerCase();
+      if (route === 'closing_sale') {
+        const closingMenus = menus
+          .filter((m) => {
+            const st = storeMap.get(m.storeId);
             return (
-              cleanInput.includes(cleanOpt) ||
-              (cleanInput.length >= 2 && cleanOpt.includes(cleanInput))
+              Boolean(st?.isOpen) &&
+              !m.isSoldOut &&
+              m.stock > 0 &&
+              (m.closingDiscountPercent ?? 0) > 0 &&
+              (!hasDeliverableInArea ||
+                (st ? isStoreDeliverableToLocation(st, activeLocation) : false))
+            );
+          })
+          .slice(0, 3);
+
+        const firstClosing = closingMenus[0];
+        const firstClosingStore = firstClosing
+          ? storeMap.get(firstClosing.storeId)
+          : undefined;
+        const closingSpoken =
+          customReply ??
+          (firstClosing && firstClosingStore
+            ? `${activeLocation?.areaName ?? '동네'} 마감 특가 ${closingMenus.length}곳을 찾았어요. 1순위는 ${firstClosingStore.name} ${firstClosing.name} ${formatWon(getEffectiveMenuPrice(firstClosing))}입니다. 바로 결제할까요?`
+            : '현재 지역 마감 특가가 잠시 소진되었어요. 다른 메뉴를 찾아드릴까요?');
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `b-closing-${Date.now() + 1}`,
+            sender: 'bot',
+            text:
+              customReply ??
+              (closingMenus.length > 0
+                ? `지금 바로 배달 가능한 마감 특가(최대 30% 할인) 메뉴 ${closingMenus.length}곳을 찾았어요! 매장 동일가 기준에서 추가 할인되어 바로 결제하실 수 있어요.`
+                : '현재 진행 중인 마감 특가 메뉴가 잠시 소진되었습니다. 대신 배달 가능한 일반 매장 동일가 인기 메뉴를 찾아드릴까요?'),
+            spokenText: closingSpoken,
+            matchedMenuIds: closingMenus.map((m) => m.id),
+            servings: 1,
+            stagedMenuId: closingMenus[0]?.id,
+            aiSource: source,
+          },
+        ]);
+        return true;
+      }
+
+      if (route === 'errand') {
+        const errandText =
+          customReply ??
+          '동네 장보기·편의점 생필품·세탁소 수령 등 생활 심부름을 요청하시면 가까운 파트너와 바로 매칭해 드려요.';
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `b-errand-${Date.now() + 1}`,
+            sender: 'bot',
+            text: errandText,
+            spokenText: errandText,
+            actionLink: onOpenErrand
+              ? {
+                  label: '생활 심부름 요청하러 가기 →',
+                  target: 'errand',
+                }
+              : undefined,
+            aiSource: source,
+          },
+        ]);
+        return true;
+      }
+
+      if (route === 'b2b') {
+        const b2bText =
+          customReply ??
+          '오피스·회의 단체 주문은 원하는 시간 예약과 법인/개인카드·계좌이체 즉시 결제, 거래명세표 발급까지 한 번에 가능합니다.';
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `b-b2b-${Date.now() + 1}`,
+            sender: 'bot',
+            text: b2bText,
+            spokenText: b2bText,
+            actionLink: onOpenB2BMeal
+              ? {
+                  label: 'B2B 기업 단체 선주문 열기 →',
+                  target: 'b2b',
+                }
+              : undefined,
+            aiSource: source,
+          },
+        ]);
+        return true;
+      }
+
+      if (route === 'relay_coupon') {
+        const relayCandidate =
+          menus.find((m) => {
+            const st = storeMap.get(m.storeId);
+            return (
+              Boolean(st?.isOpen) &&
+              !m.isSoldOut &&
+              m.stock > 0 &&
+              (st?.categoryGroup === '카페·디저트' ||
+                st?.categoryGroup === '카페/디저트' ||
+                st?.categoryGroup === '분식·야식' ||
+                st?.categoryGroup === '분식/야식') &&
+              (!hasDeliverableInArea ||
+                (st ? isStoreDeliverableToLocation(st, activeLocation) : false))
+            );
+          }) ??
+          menus.find((m) => {
+            const st = storeMap.get(m.storeId);
+            return (
+              Boolean(st?.isOpen) &&
+              !m.isSoldOut &&
+              m.stock > 0 &&
+              (!hasDeliverableInArea ||
+                (st ? isStoreDeliverableToLocation(st, activeLocation) : false))
             );
           });
 
-          if (clearOptions || matchedOptions.length > 0) {
-            const isRemoveOpt = /(빼|제외|취소)/.test(trimmed);
-            let nextOptIds: string[];
-            let labelDesc: string;
-            if (clearOptions) {
-              nextOptIds = [];
-              labelDesc = '옵션 없이 기본 구성을';
-            } else if (isRemoveOpt) {
-              const removeSet = new Set(matchedOptions.map((o) => o.id));
-              nextOptIds = voiceCheckoutDraft.selectedOptionIds.filter(
-                (id) => !removeSet.has(id)
-              );
-              labelDesc = `${matchedOptions.map((o) => o.name).join(', ')} 옵션을 빼고`;
-            } else {
-              const set = new Set(voiceCheckoutDraft.selectedOptionIds);
-              for (const opt of matchedOptions) {
-                if (ordinalOptionIdx !== null && set.has(opt.id)) {
-                  set.delete(opt.id);
-                } else {
-                  set.add(opt.id);
-                }
-              }
-              nextOptIds = Array.from(set);
-              labelDesc = `${matchedOptions.map((o) => o.name).join(', ')} 옵션을`;
-            }
-            setStagedOptions((prev) => ({
-              ...prev,
-              [curSummary.menu.id]: nextOptIds,
-            }));
-            const updated: VoiceCheckoutDraft = {
-              ...voiceCheckoutDraft,
-              selectedOptionIds: nextOptIds,
-            };
-            const nextSummary = buildVoiceCheckoutSummary(updated);
-            const totalText = nextSummary
-              ? formatWon(nextSummary.finalTotal)
-              : formatWon(curSummary.finalTotal);
-            const spoken = `${labelDesc} 반영했어요. 총 ${totalText} 바로 결제할까요?`;
-            replyWithCheckoutDraft(
-              updated,
-              `${spoken} (예: "네, 결제해줘", "결제 수단", "배송방식")`,
-              spoken,
-              'none'
-            );
-            return;
-          }
+        const relayStore = relayCandidate
+          ? storeMap.get(relayCandidate.storeId)
+          : undefined;
 
-          if (/(수량|개수|인분\s*바꿔|인분\s*변경)/.test(trimmed)) {
-            const text = `수량·옵션 창을 열어드렸어요. 현재 ${voiceCheckoutDraft.servings}인분이에요. 예: "2인분", "하나 더", "하나 빼줘"처럼 말씀해 보세요.`;
-            const spoken = `수량·옵션 창을 열어드렸어요. 현재 ${voiceCheckoutDraft.servings}인분인데 몇 인분으로 바꿀까요?`;
-            replyWithCheckoutDraft(voiceCheckoutDraft, text, spoken, 'options');
-            return;
-          }
+        const relayText =
+          customReply ??
+          (relayCandidate && relayStore
+            ? `배달 가능한 이웃 매장 '${relayStore.name}'에서 옆집 릴레이 1,000원 할인 쿠폰을 바로 쓰실 수 있어요!`
+            : '인근 골목상권 릴레이 쿠폰 적용 가능한 매장을 확인해 보세요.');
 
-          if (/(옵션|토핑)/.test(trimmed)) {
-            if (curSummary.menu.options.length > 0) {
-              const optNames = curSummary.menu.options
-                .map((o) => o.name)
-                .join(', ');
-              const text = `추가 옵션을 열어드렸어요. 예: "${curSummary.menu.options[0].name}", "옵션 빼줘", "1번"처럼 말씀해 보세요.`;
-              const spoken = `추가 옵션을 열어드렸어요. ${optNames} 중에서 원하시는 옵션을 말씀해 주세요.`;
-              replyWithCheckoutDraft(voiceCheckoutDraft, text, spoken, 'options');
-            } else {
-              const text =
-                '이 메뉴는 별도 추가 옵션이 없어요. 예: "2인분", "네, 결제해줘"처럼 말씀해 보세요.';
-              const spoken =
-                '이 메뉴는 별도 추가 옵션이 없어요. 수량을 바꾸시겠어요, 아니면 바로 결제할까요?';
-              replyWithCheckoutDraft(voiceCheckoutDraft, text, spoken, 'options');
-            }
-            return;
-          }
-        }
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `b-relay-${Date.now() + 1}`,
+            sender: 'bot',
+            text: relayText,
+            spokenText: relayText,
+            matchedMenuIds: relayCandidate ? [relayCandidate.id] : [],
+            servings: 1,
+            stagedMenuId: relayCandidate?.id,
+            actionLink:
+              relayCandidate && onUseRelayCoupon
+                ? {
+                    label: `${relayStore?.name ?? '옆집 매장'} 릴레이 1,000원 할인 주문 →`,
+                    relayMenuId: relayCandidate.id,
+                  }
+                : undefined,
+            aiSource: source,
+          },
+        ]);
+        return true;
       }
-    } else if (
-      activeMenu &&
-      activeStore &&
-      !/(추천|찾아|검색|보여\s*줘)/.test(trimmed) &&
-      /(배송\s*방식|배달\s*방식|결제\s*수단|결제\s*방법|메뉴\s*추가|수량|옵션)/.test(
-        trimmed
-      )
-    ) {
-      const targetPanel: CheckoutEditPanel = /(배송\s*방식|배달\s*방식)/.test(trimmed)
-        ? 'delivery'
-        : /(결제\s*수단|결제\s*방법)/.test(trimmed)
-          ? 'payment'
-          : /(메뉴\s*추가)/.test(trimmed)
-            ? 'extras'
-            : 'options';
-      const qty = Math.min(
-        Math.max(
-          1,
-          stagedServings[activeMenu.id] ?? activeCondition.servings ?? 1
-        ),
-        Math.max(1, activeMenu.stock)
-      );
-      const initialDraft: VoiceCheckoutDraft = {
-        menuId: activeMenu.id,
-        servings: qty,
-        selectedOptionIds: stagedOptions[activeMenu.id] ?? [],
-        paymentMethod: 'kakaopay',
-        customerNote: defaultNote ?? '',
-      };
-      const panelLabel =
-        targetPanel === 'delivery'
-          ? '배송 방식'
-          : targetPanel === 'payment'
-            ? '결제 수단'
-            : targetPanel === 'extras'
-              ? '메뉴 추가'
-              : '수량 및 옵션';
-      const panelExample =
-        targetPanel === 'delivery'
-          ? '예: "동네 파트너", "자동 묶음배송", "한집 빠른배송"'
-          : targetPanel === 'payment'
-            ? '예: "토스페이", "네이버페이", "등록카드"'
-            : targetPanel === 'extras'
-              ? '예: "1번", "공기밥 추가"'
-              : '예: "2인분", "하나 더"';
-      const text = `${activeMenu.name} 주문 확인과 함께 ${panelLabel} 선택을 열어드렸어요. (${panelExample})`;
-      const spoken = `${activeMenu.name} 주문 확인과 함께 ${panelLabel} 선택을 열어드렸어요. 원하시는 내용을 말씀해 주세요.`;
-      replyWithCheckoutDraft(initialDraft, text, spoken, targetPanel);
-      return;
+
+      return false;
+    };
+
+    // 2. Gemini-FIRST holistic sentence understanding
+    const geminiAvailable =
+      aiReady || hasGeminiApiKey() || (await checkServerGeminiAvailable());
+    if (geminiAvailable && !aiReady) {
+      setAiReady(true);
     }
 
-    // Gemini-first conversational intent understanding (understands context & replies naturally; falls back to local rules if unavailable)
-    if (
-      (aiReady || hasGeminiApiKey()) &&
-      trimmed.length >= 1 &&
-      !/초기화|처음부터|새로\s*시작/.test(trimmed)
-    ) {
+    if (geminiAvailable && trimmed.length >= 1) {
       const recMenuIds =
         recommendedSpotlight?.menuIds ?? latestMatchedIds ?? [];
       const recommendedList = recMenuIds
@@ -2130,6 +2054,10 @@ export function AiChatOrderView({
       const focusedReviews = activeMenu
         ? reviews.filter((r) => r.menuId === activeMenu.id)
         : [];
+      const activeStoreOtherMenus =
+        activeMenu && activeStore
+          ? getOtherStoreMenusFor(activeStore.id, activeMenu.id)
+          : [];
 
       setAnalyzingStatus(
         buildAnalyzingStatus(trimmed, {
@@ -2139,47 +2067,63 @@ export function AiChatOrderView({
         })
       );
       setIsAnalyzing(true);
-      const aiTurn = await understandChatTurnWithAI({
-        userInput: trimmed,
-        recentMessages: messages.slice(-6).map((m) => ({
-          sender: m.sender,
-          text: m.text,
-        })),
-        activeAreaName: activeLocation?.areaName,
-        inCheckoutConfirm: Boolean(voiceCheckoutDraft),
-        activeCondition,
-        focusedMenu:
-          activeMenu && activeStore
-            ? {
-                id: activeMenu.id,
-                name: activeMenu.name,
-                storeName: activeStore.name,
-                pricePerPerson: getEffectiveMenuPrice(activeMenu),
-                deliveryFee: activeStore.deliveryFee,
-                estimatedMinutes:
-                  activeMenu.estimatedMinutes +
-                  (activeStore.extraPrepMinutes ?? 0),
-                servings:
-                  voiceCheckoutDraft?.servings ??
-                  stagedServings[activeMenu.id] ??
-                  activeCondition.servings ??
-                  1,
-                selectedOptionIds:
-                  voiceCheckoutDraft?.selectedOptionIds ??
-                  stagedOptions[activeMenu.id] ??
-                  [],
-                options: activeMenu.options,
-                rating: activeStore.rating ?? 4.9,
-                reviewSnippet: focusedReviews[0]?.content.slice(0, 50),
-              }
-            : undefined,
-        recommendedList,
-      });
-      setIsAnalyzing(false);
+      isAnalyzingRef.current = true;
+      let aiTurn: ChatTurnUnderstanding | null = null;
+      try {
+        aiTurn = await understandChatTurnWithAI({
+          userInput: trimmed,
+          recentMessages: messages.slice(-6).map((m) => ({
+            sender: m.sender,
+            text: m.text,
+          })),
+          activeAreaName: activeLocation?.areaName,
+          inCheckoutConfirm: Boolean(voiceCheckoutDraft),
+          currentDeliveryMethod:
+            voiceCheckoutDraft?.deliveryMethod ?? 'partner_direct',
+          currentPaymentMethod: voiceCheckoutDraft?.paymentMethod ?? 'kakaopay',
+          activeEditPanel: activeCheckoutEditPanel,
+          activeCondition,
+          focusedMenu:
+            activeMenu && activeStore
+              ? {
+                  id: activeMenu.id,
+                  name: activeMenu.name,
+                  storeName: activeStore.name,
+                  pricePerPerson: getEffectiveMenuPrice(activeMenu),
+                  deliveryFee: activeStore.deliveryFee,
+                  estimatedMinutes:
+                    activeMenu.estimatedMinutes +
+                    (activeStore.extraPrepMinutes ?? 0),
+                  servings:
+                    voiceCheckoutDraft?.servings ??
+                    stagedServings[activeMenu.id] ??
+                    activeCondition.servings ??
+                    1,
+                  selectedOptionIds:
+                    voiceCheckoutDraft?.selectedOptionIds ??
+                    stagedOptions[activeMenu.id] ??
+                    [],
+                  options: activeMenu.options,
+                  rating: activeStore.rating ?? 4.9,
+                  reviewSnippet: focusedReviews[0]?.content.slice(0, 50),
+                }
+              : undefined,
+          otherStoreMenus: activeStoreOtherMenus.map((m) => ({
+            id: m.id,
+            name: m.name,
+            price: getEffectiveMenuPrice(m),
+          })),
+          recommendedList,
+        });
+      } finally {
+        setIsAnalyzing(false);
+        isAnalyzingRef.current = false;
+      }
 
       if (aiTurn) {
         if (aiTurn.action === 'cancel_checkout') {
           setVoiceCheckoutDraft(null);
+          setActiveCheckoutEditPanel('none');
           setMessages((prev) => [
             ...prev,
             {
@@ -2195,82 +2139,156 @@ export function AiChatOrderView({
 
         if (aiTurn.action === 'confirm_checkout') {
           if (voiceCheckoutDraft) {
-            const updated: VoiceCheckoutDraft = {
-              ...voiceCheckoutDraft,
-              paymentMethod:
-                aiTurn.paymentMethod ?? voiceCheckoutDraft.paymentMethod,
-              servings:
-                aiTurn.servings && aiTurn.servings > 0
-                  ? aiTurn.servings
-                  : voiceCheckoutDraft.servings,
-              customerNote:
-                aiTurn.customerNote ?? voiceCheckoutDraft.customerNote,
-            };
+            const draftMenu = menuMap.get(voiceCheckoutDraft.menuId);
+            const draftStore = draftMenu
+              ? storeMap.get(draftMenu.storeId)
+              : undefined;
+            const otherMenus =
+              draftMenu && draftStore
+                ? getOtherStoreMenusFor(draftStore.id, draftMenu.id)
+                : [];
+            const updated = draftMenu
+              ? applyCheckoutMutations(
+                  voiceCheckoutDraft,
+                  aiTurn,
+                  draftMenu,
+                  otherMenus
+                )
+              : {
+                  ...voiceCheckoutDraft,
+                  deliveryMethod:
+                    aiTurn.deliveryMethod ?? voiceCheckoutDraft.deliveryMethod,
+                  paymentMethod:
+                    aiTurn.paymentMethod ?? voiceCheckoutDraft.paymentMethod,
+                  servings:
+                    aiTurn.servings && aiTurn.servings > 0
+                      ? aiTurn.servings
+                      : voiceCheckoutDraft.servings,
+                  customerNote:
+                    aiTurn.customerNote ?? voiceCheckoutDraft.customerNote,
+                };
             executeVoiceOrder(updated);
             return;
           }
           if (activeMenu && activeStore) {
-            const qty = Math.min(
-              Math.max(
-                1,
-                aiTurn.servings ??
-                  stagedServings[activeMenu.id] ??
-                  activeCondition.servings ??
-                  1
-              ),
-              Math.max(1, activeMenu.stock)
-            );
-            openCheckoutDraftMessage({
+            const baseDraft: VoiceCheckoutDraft = {
               menuId: activeMenu.id,
-              servings: qty,
+              servings: Math.min(
+                Math.max(
+                  1,
+                  stagedServings[activeMenu.id] ?? activeCondition.servings ?? 1
+                ),
+                Math.max(1, activeMenu.stock)
+              ),
               selectedOptionIds: stagedOptions[activeMenu.id] ?? [],
-              paymentMethod: aiTurn.paymentMethod ?? 'kakaopay',
-              customerNote: aiTurn.customerNote ?? defaultNote ?? '',
-            });
+              paymentMethod: 'kakaopay',
+              customerNote: defaultNote ?? '',
+            };
+            const updated = applyCheckoutMutations(
+              baseDraft,
+              aiTurn,
+              activeMenu,
+              activeStoreOtherMenus
+            );
+            openCheckoutDraftMessage(updated, aiTurn.replyText);
             return;
           }
         }
 
         if (aiTurn.action === 'order_current' && activeMenu && activeStore) {
-          const qty = Math.min(
-            Math.max(
-              1,
-              aiTurn.servings ??
-                stagedServings[activeMenu.id] ??
-                activeCondition.servings ??
-                1
-            ),
-            Math.max(1, activeMenu.stock)
-          );
-          openCheckoutDraftMessage({
+          const baseDraft: VoiceCheckoutDraft = voiceCheckoutDraft ?? {
             menuId: activeMenu.id,
-            servings: qty,
+            servings: Math.min(
+              Math.max(
+                1,
+                stagedServings[activeMenu.id] ?? activeCondition.servings ?? 1
+              ),
+              Math.max(1, activeMenu.stock)
+            ),
             selectedOptionIds: stagedOptions[activeMenu.id] ?? [],
-            paymentMethod: aiTurn.paymentMethod ?? 'kakaopay',
-            customerNote: aiTurn.customerNote ?? defaultNote ?? '',
-          });
+            paymentMethod: 'kakaopay',
+            customerNote: defaultNote ?? '',
+          };
+          const updated = applyCheckoutMutations(
+            baseDraft,
+            aiTurn,
+            activeMenu,
+            activeStoreOtherMenus
+          );
+          openCheckoutDraftMessage(updated, aiTurn.replyText);
           return;
         }
 
-        if (aiTurn.action === 'toggle_option' && activeMenu && activeStore) {
-          const validIds = new Set(activeMenu.options.map((o) => o.id));
-          const curOpts =
-            voiceCheckoutDraft?.selectedOptionIds ??
-            stagedOptions[activeMenu.id] ??
-            [];
-          const toAdd = (aiTurn.optionIdsToAdd ?? []).filter((id) =>
-            validIds.has(id)
-          );
-          const toRemove = new Set(aiTurn.optionIdsToRemove ?? []);
-          const nextOpts = Array.from(
-            new Set([...curOpts.filter((id) => !toRemove.has(id)), ...toAdd])
-          );
-          setStagedOptions((prev) => ({ ...prev, [activeMenu.id]: nextOpts }));
-          if (voiceCheckoutDraft) {
-            const updated: VoiceCheckoutDraft = {
-              ...voiceCheckoutDraft,
-              selectedOptionIds: nextOpts,
+        if (
+          (aiTurn.action === 'update_checkout' ||
+            aiTurn.action === 'open_checkout_panel') &&
+          (voiceCheckoutDraft || (activeMenu && activeStore))
+        ) {
+          const baseMenu =
+            (voiceCheckoutDraft && menuMap.get(voiceCheckoutDraft.menuId)) ||
+            activeMenu;
+          const baseStore = baseMenu
+            ? storeMap.get(baseMenu.storeId)
+            : undefined;
+          if (baseMenu && baseStore) {
+            const baseDraft: VoiceCheckoutDraft = voiceCheckoutDraft ?? {
+              menuId: baseMenu.id,
+              servings: Math.min(
+                Math.max(
+                  1,
+                  stagedServings[baseMenu.id] ?? activeCondition.servings ?? 1
+                ),
+                Math.max(1, baseMenu.stock)
+              ),
+              selectedOptionIds: stagedOptions[baseMenu.id] ?? [],
+              paymentMethod: 'kakaopay',
+              customerNote: defaultNote ?? '',
             };
+            const otherMenus = getOtherStoreMenusFor(baseStore.id, baseMenu.id);
+            const updated = applyCheckoutMutations(
+              baseDraft,
+              aiTurn,
+              baseMenu,
+              otherMenus
+            );
+            const nextSummary = buildVoiceCheckoutSummary(updated);
+            const panel = aiTurn.editPanel ?? 'none';
+            const spoken =
+              aiTurn.action === 'open_checkout_panel' || !nextSummary
+                ? aiTurn.replyText
+                : `${aiTurn.replyText} 총 ${formatWon(nextSummary.finalTotal)} 바로 결제할까요?`;
+            replyWithCheckoutDraft(
+              updated,
+              aiTurn.replyText,
+              spoken,
+              panel,
+              'gemini'
+            );
+            return;
+          }
+        }
+
+        if (aiTurn.action === 'toggle_option' && activeMenu && activeStore) {
+          const baseDraft: VoiceCheckoutDraft = voiceCheckoutDraft ?? {
+            menuId: activeMenu.id,
+            servings: Math.min(
+              Math.max(
+                1,
+                stagedServings[activeMenu.id] ?? activeCondition.servings ?? 1
+              ),
+              Math.max(1, activeMenu.stock)
+            ),
+            selectedOptionIds: stagedOptions[activeMenu.id] ?? [],
+            paymentMethod: 'kakaopay',
+            customerNote: defaultNote ?? '',
+          };
+          const updated = applyCheckoutMutations(
+            baseDraft,
+            aiTurn,
+            activeMenu,
+            activeStoreOtherMenus
+          );
+          if (voiceCheckoutDraft) {
             openCheckoutDraftMessage(updated, aiTurn.replyText);
             return;
           }
@@ -2289,16 +2307,27 @@ export function AiChatOrderView({
         }
 
         if (aiTurn.action === 'change_quantity' && activeMenu && activeStore) {
-          const nextQty = Math.min(
-            Math.max(1, aiTurn.servings ?? 1),
-            Math.max(1, activeMenu.stock)
+          const baseDraft: VoiceCheckoutDraft = voiceCheckoutDraft ?? {
+            menuId: activeMenu.id,
+            servings: Math.min(
+              Math.max(
+                1,
+                stagedServings[activeMenu.id] ?? activeCondition.servings ?? 1
+              ),
+              Math.max(1, activeMenu.stock)
+            ),
+            selectedOptionIds: stagedOptions[activeMenu.id] ?? [],
+            paymentMethod: 'kakaopay',
+            customerNote: defaultNote ?? '',
+          };
+          const updated = applyCheckoutMutations(
+            baseDraft,
+            aiTurn,
+            activeMenu,
+            activeStoreOtherMenus
           );
-          setStagedServings((prev) => ({ ...prev, [activeMenu.id]: nextQty }));
           if (voiceCheckoutDraft) {
-            openCheckoutDraftMessage(
-              { ...voiceCheckoutDraft, servings: nextQty },
-              aiTurn.replyText
-            );
+            openCheckoutDraftMessage(updated, aiTurn.replyText);
             return;
           }
           setMessages((prev) => [
@@ -2324,25 +2353,29 @@ export function AiChatOrderView({
             recommendedList.length - 1
           );
           const picked = menuMap.get(recommendedList[idx].id);
-          if (picked) {
-            const qty = Math.min(
-              Math.max(
-                1,
-                aiTurn.servings ??
-                  stagedServings[picked.id] ??
-                  activeCondition.servings ??
-                  1
-              ),
-              Math.max(1, picked.stock)
-            );
-            setStagedServings((prev) => ({ ...prev, [picked.id]: qty }));
-            openCheckoutDraftMessage({
+          const pickedStore = picked ? storeMap.get(picked.storeId) : undefined;
+          if (picked && pickedStore) {
+            const baseDraft: VoiceCheckoutDraft = {
               menuId: picked.id,
-              servings: qty,
+              servings: Math.min(
+                Math.max(
+                  1,
+                  stagedServings[picked.id] ?? activeCondition.servings ?? 1
+                ),
+                Math.max(1, picked.stock)
+              ),
               selectedOptionIds: stagedOptions[picked.id] ?? [],
-              paymentMethod: aiTurn.paymentMethod ?? 'kakaopay',
-              customerNote: aiTurn.customerNote ?? defaultNote ?? '',
-            });
+              paymentMethod: 'kakaopay',
+              customerNote: defaultNote ?? '',
+            };
+            const otherMenus = getOtherStoreMenusFor(pickedStore.id, picked.id);
+            const updated = applyCheckoutMutations(
+              baseDraft,
+              aiTurn,
+              picked,
+              otherMenus
+            );
+            openCheckoutDraftMessage(updated, aiTurn.replyText);
             return;
           }
         }
@@ -2379,8 +2412,23 @@ export function AiChatOrderView({
         }
 
         if (aiTurn.action === 'add_to_cart' && activeMenu) {
-          const qty = stagedServings[activeMenu.id] ?? 1;
-          const opts = stagedOptions[activeMenu.id] ?? [];
+          const qty = Math.min(
+            Math.max(1, aiTurn.servings ?? stagedServings[activeMenu.id] ?? 1),
+            Math.max(1, activeMenu.stock)
+          );
+          const validOptionIds = new Set(activeMenu.options.map((o) => o.id));
+          const removeSet = new Set(aiTurn.optionIdsToRemove ?? []);
+          const addIds = (aiTurn.optionIdsToAdd ?? []).filter((id) =>
+            validOptionIds.has(id)
+          );
+          const opts = Array.from(
+            new Set([
+              ...(stagedOptions[activeMenu.id] ?? []).filter(
+                (id) => !removeSet.has(id)
+              ),
+              ...addIds,
+            ])
+          );
           onAddToCart?.(activeMenu.id, qty, opts);
           setMessages((prev) => [
             ...prev,
@@ -2411,6 +2459,15 @@ export function AiChatOrderView({
           return;
         }
 
+        if (aiTurn.action === 'special_route' && aiTurn.specialRoute) {
+          const handled = handleSpecialRoute(
+            aiTurn.specialRoute,
+            aiTurn.replyText,
+            'gemini'
+          );
+          if (handled) return;
+        }
+
         if (aiTurn.action === 'chitchat') {
           setMessages((prev) => [
             ...prev,
@@ -2427,14 +2484,20 @@ export function AiChatOrderView({
 
         if (aiTurn.action === 'search_food' && aiTurn.searchCondition) {
           setVoiceCheckoutDraft(null);
+          setActiveCheckoutEditPanel('none');
+          const nextExcludes = aiTurn.searchCondition.excludeTags ?? [];
+          const nextTags = (aiTurn.searchCondition.tags ?? []).filter(
+            (t) => !nextExcludes.includes(t)
+          );
           const nextCond: ParsedCondition = {
             rawInput: trimmed,
             servings: Math.max(
               1,
               aiTurn.searchCondition.servings ?? activeCondition.servings ?? 1
             ),
-            tags: aiTurn.searchCondition.tags ?? [],
-            excludeTags: aiTurn.searchCondition.excludeTags ?? [],
+            tags: nextTags,
+            excludeTags: nextExcludes,
+            keywords: aiTurn.searchCondition.keywords ?? [],
             maxBudget:
               aiTurn.searchCondition.maxBudget !== undefined
                 ? aiTurn.searchCondition.maxBudget
@@ -2453,17 +2516,50 @@ export function AiChatOrderView({
             menus,
             activeLocation
           );
-          const topMatches = evaluated.matches.slice(0, 3);
+          const orderedMatches = aiTurn.pivotSort
+            ? sortMatchesByPivot(evaluated.matches, aiTurn.pivotSort)
+            : evaluated.matches;
+          const topMatches = orderedMatches.slice(0, 3);
           const topIds = topMatches.map((m) => m.menu.id);
+
           if (topMatches[0]) {
+            const firstMatch = topMatches[0];
+            const firstQty = Math.min(
+              nextCond.servings,
+              Math.max(1, firstMatch.menu.stock)
+            );
             setStagedServings((prev) => ({
               ...prev,
-              [topMatches[0].menu.id]: Math.min(
-                nextCond.servings,
-                Math.max(1, topMatches[0].menu.stock)
-              ),
+              [firstMatch.menu.id]: firstQty,
             }));
+
+            if (aiTurn.autoOpenCheckout) {
+              const otherMenus = getOtherStoreMenusFor(
+                firstMatch.store.id,
+                firstMatch.menu.id
+              );
+              const baseDraft: VoiceCheckoutDraft = {
+                menuId: firstMatch.menu.id,
+                servings: firstQty,
+                selectedOptionIds: stagedOptions[firstMatch.menu.id] ?? [],
+                deliveryMethod: aiTurn.deliveryMethod ?? 'partner_direct',
+                paymentMethod: aiTurn.paymentMethod ?? 'kakaopay',
+                customerNote: aiTurn.customerNote ?? defaultNote ?? '',
+              };
+              const updated = applyCheckoutMutations(
+                baseDraft,
+                aiTurn,
+                firstMatch.menu,
+                otherMenus
+              );
+              openCheckoutDraftMessage(
+                updated,
+                `${firstMatch.store.name} ${firstMatch.menu.name}을(를) 찾았어요.`
+              );
+              return;
+            }
           }
+
           setMessages((prev) => [
             ...prev,
             {
@@ -2477,6 +2573,7 @@ export function AiChatOrderView({
               matchedMenuIds: topIds,
               servings: nextCond.servings,
               stagedMenuId: topIds[0],
+              isEmptyRelaxPrompt: topMatches.length === 0,
               aiSource: 'gemini',
             },
           ]);
@@ -2484,6 +2581,17 @@ export function AiChatOrderView({
         }
       }
     }
+
+    // 3. Offline / Rule-based fallback when Gemini is unavailable
+    if (
+      recommendedSpotlight &&
+      recommendedSpotlight.menuIds.length > 1 &&
+      /(다음\s*메뉴|다음\s*거|넘겨\s*줘|옆에\s*거)/.test(trimmed)
+    ) {
+      switchSpotlightIndex(recommendedSpotlight.activeIndex + 1);
+      return;
+    }
+
     const hasDishCategory = parsedInline.tags.some((t) =>
       DISH_CATEGORY_TAGS.has(t)
     );
@@ -2534,28 +2642,22 @@ export function AiChatOrderView({
         activeLocation
       );
 
-      const sorted = [...localEval.matches];
-      let pivotLabel = '';
-      if (isCheaperPivot) {
-        sorted.sort((a, b) => a.estimatedTotal - b.estimatedTotal);
-        pivotLabel = '가성비 좋은 부담 적은';
-      } else if (isLowFeePivot) {
-        sorted.sort(
-          (a, b) =>
-            a.deliveryFee - b.deliveryFee || a.estimatedTotal - b.estimatedTotal
-        );
-        pivotLabel = '배달비가 가장 낮은';
-      } else if (isFasterPivot) {
-        sorted.sort((a, b) => a.effectiveMinutes - b.effectiveMinutes);
-        pivotLabel = '가장 빨리 도착하는';
-      } else {
-        sorted.sort(
-          (a, b) =>
-            (b.store.rating ?? 4.8) - (a.store.rating ?? 4.8) ||
-            (b.store.reviewCount ?? 0) - (a.store.reviewCount ?? 0)
-        );
-        pivotLabel = '리뷰와 평점이 가장 높은';
-      }
+      const pivotKind = isCheaperPivot
+        ? 'cheaper'
+        : isLowFeePivot
+          ? 'low_fee'
+          : isFasterPivot
+            ? 'faster'
+            : 'top_rated';
+      const pivotLabel =
+        pivotKind === 'cheaper'
+          ? '가성비 좋은 부담 적은'
+          : pivotKind === 'low_fee'
+            ? '배달비가 가장 낮은'
+            : pivotKind === 'faster'
+              ? '가장 빨리 도착하는'
+              : '리뷰와 평점이 가장 높은';
+      const sorted = sortMatchesByPivot(localEval.matches, pivotKind);
 
       const topPicks = sorted.slice(0, 3);
       if (topPicks[0]) {
@@ -2589,38 +2691,251 @@ export function AiChatOrderView({
       return;
     }
 
-    // 1. Active checkout voice confirmation loop
+    // Rule checkout confirmation & conversational field editing
     if (voiceCheckoutDraft) {
-      const currentSummary = buildVoiceCheckoutSummary(voiceCheckoutDraft);
+      const curSummary = buildVoiceCheckoutSummary(voiceCheckoutDraft);
+      const isSearchIntent = /(추천|찾아|검색|보여\s*줘|다른\s*음식)/.test(
+        trimmed
+      );
       const isCancel =
         /(결제\s*취소|주문\s*취소|취소|그만|잠깐|안\s*할|다른\s*거|아니)/.test(
           trimmed
         );
-      if (isCancel) {
+
+      if (hasDishCategory && !matchesCurrentStagedDish) {
         setVoiceCheckoutDraft(null);
-        if (hasDishCategory && !matchesCurrentStagedDish) {
-          // fall through to search the new dish right below
-        } else {
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: `b-cancel-${Date.now() + 1}`,
-              sender: 'bot',
-              text: '네, 결제를 취소했어요. 다른 어떤 음식을 찾아드릴까요?',
-              spokenText: '네, 결제를 취소했어요. 다른 어떤 음식을 찾아드릴까요?',
-              aiSource: 'rule',
-            },
-          ]);
+        setActiveCheckoutEditPanel('none');
+      } else if (isCancel) {
+        setVoiceCheckoutDraft(null);
+        setActiveCheckoutEditPanel('none');
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `b-cancel-${Date.now() + 1}`,
+            sender: 'bot',
+            text: '네, 결제를 취소했어요. 다른 어떤 음식을 찾아드릴까요?',
+            spokenText: '네, 결제를 취소했어요. 다른 어떤 음식을 찾아드릴까요?',
+            aiSource: 'rule',
+          },
+        ]);
+        return;
+      } else if (curSummary) {
+        const otherStoreMenus = getOtherStoreMenusFor(
+          curSummary.store.id,
+          curSummary.menu.id
+        );
+        const cleanInput = trimmed.replace(/\s+/g, '').toLowerCase();
+
+        // A. Close active inline panel
+        if (
+          activeCheckoutEditPanel !== 'none' &&
+          /^(완료|다\s*골랐|됐어|닫아|그만|확인)$/.test(trimmed)
+        ) {
+          const spoken = `네, 반영된 내용으로 총 ${formatWon(curSummary.finalTotal)} 바로 결제할까요?`;
+          replyWithCheckoutDraft(
+            voiceCheckoutDraft,
+            `${spoken} (예: "네, 결제해줘", "결제 수단", "배송방식")`,
+            spoken,
+            'none'
+          );
           return;
         }
-      } else {
-        const spokenPay = detectPaymentMethodFromSpeech(trimmed);
-        const spokenQty = extractExplicitQuantity(trimmed);
-        const compactDraftInput = trimmed.replace(/\s+/g, '').toLowerCase();
-        const matchedDraftOpt = currentSummary?.menu.options.find((opt) => {
-          const optKey = opt.name.replace(/\s+/g, '').toLowerCase();
-          return optKey.length >= 2 && compactDraftInput.includes(optKey);
-        });
+
+        // B. Compound mutations (delivery, payment, extra item, servings, options, note)
+        let updatedDraft: VoiceCheckoutDraft = { ...voiceCheckoutDraft };
+        let mutated = false;
+        const changeNotes: string[] = [];
+
+        const directDelivery = detectDeliveryMethodFromSpeech(trimmed);
+        const ordinalDeliveryIdx =
+          activeCheckoutEditPanel === 'delivery'
+            ? extractOrdinalIndex(trimmed, DELIVERY_METHOD_OPTIONS.length)
+            : null;
+        const chosenDelivery =
+          directDelivery ??
+          (ordinalDeliveryIdx !== null
+            ? DELIVERY_METHOD_OPTIONS[ordinalDeliveryIdx].id
+            : null);
+        if (chosenDelivery) {
+          updatedDraft = { ...updatedDraft, deliveryMethod: chosenDelivery };
+          mutated = true;
+          changeNotes.push(getDeliveryMethodMeta(chosenDelivery).label);
+        }
+
+        const directPayment = detectPaymentMethodFromSpeech(trimmed);
+        const ordinalPaymentIdx =
+          activeCheckoutEditPanel === 'payment'
+            ? extractOrdinalIndex(trimmed, paymentOptions.length)
+            : null;
+        const chosenPayment =
+          directPayment ??
+          (ordinalPaymentIdx !== null
+            ? paymentOptions[ordinalPaymentIdx].id
+            : null);
+        if (chosenPayment) {
+          updatedDraft = { ...updatedDraft, paymentMethod: chosenPayment };
+          mutated = true;
+          const payOpt =
+            paymentOptions.find((p) => p.id === chosenPayment) ??
+            paymentOptions[0];
+          changeNotes.push(payOpt.label);
+        }
+
+        const ordinalExtraIdx =
+          activeCheckoutEditPanel === 'extras'
+            ? extractOrdinalIndex(trimmed, Math.min(4, otherStoreMenus.length))
+            : null;
+        const namedExtra =
+          ordinalExtraIdx !== null
+            ? otherStoreMenus[ordinalExtraIdx]
+            : otherStoreMenus.find((m) => {
+                const cleanName = m.name.replace(/\s+/g, '').toLowerCase();
+                return (
+                  cleanInput.includes(cleanName) ||
+                  (cleanInput.length >= 2 && cleanName.includes(cleanInput))
+                );
+              });
+        if (namedExtra && !isSearchIntent) {
+          const isRemove = /(빼|제외|취소|삭제)/.test(trimmed);
+          const list = updatedDraft.extraItems ?? [];
+          const existingIdx = list.findIndex(
+            (it) => it.menuId === namedExtra.id
+          );
+          const nextExtras = isRemove
+            ? existingIdx === -1
+              ? list
+              : list
+                  .map((it, idx) =>
+                    idx === existingIdx
+                      ? { ...it, quantity: it.quantity - 1 }
+                      : it
+                  )
+                  .filter((it) => it.quantity > 0)
+            : existingIdx === -1
+              ? [
+                  ...list,
+                  {
+                    menuId: namedExtra.id,
+                    quantity: 1,
+                    selectedOptionIds: [],
+                  },
+                ]
+              : list.map((it, idx) =>
+                  idx === existingIdx
+                    ? {
+                        ...it,
+                        quantity: Math.min(namedExtra.stock, it.quantity + 1),
+                      }
+                    : it
+                );
+          updatedDraft = { ...updatedDraft, extraItems: nextExtras };
+          mutated = true;
+          changeNotes.push(
+            isRemove ? `${namedExtra.name} 제외` : `${namedExtra.name} 추가`
+          );
+        }
+
+        if (!isSearchIntent) {
+          const explicitQty = extractExplicitQuantity(trimmed);
+          const bareQtyMatch =
+            activeCheckoutEditPanel === 'options'
+              ? trimmed.match(/^(\d{1,2})$/)
+              : null;
+          const isStepUp =
+            /(수량\s*늘|수량\s*올|하나\s*더|한\s*개\s*더|1인분\s*더)/.test(
+              trimmed
+            ) ||
+            (activeCheckoutEditPanel === 'options' &&
+              /^(더|늘려|추가|\+)$/.test(trimmed));
+          const isStepDown =
+            /(수량\s*줄|수량\s*내|하나\s*빼|한\s*개\s*빼|하나\s*줄)/.test(
+              trimmed
+            ) ||
+            (activeCheckoutEditPanel === 'options' &&
+              /^(줄여|빼|-)$/.test(trimmed));
+
+          const targetQty =
+            explicitQty ??
+            (bareQtyMatch ? parseInt(bareQtyMatch[1], 10) : null) ??
+            (isStepUp
+              ? updatedDraft.servings + 1
+              : isStepDown
+                ? updatedDraft.servings - 1
+                : null);
+          if (targetQty !== null && targetQty >= 1 && targetQty <= 20) {
+            const clampedQty = Math.min(
+              Math.max(1, targetQty),
+              Math.max(1, curSummary.menu.stock)
+            );
+            setStagedServings((prev) => ({
+              ...prev,
+              [curSummary.menu.id]: clampedQty,
+            }));
+            updatedDraft = { ...updatedDraft, servings: clampedQty };
+            mutated = true;
+            changeNotes.push(`${clampedQty}인분`);
+          }
+
+          const clearOptions =
+            /(옵션\s*빼|옵션\s*없|기본으로|옵션\s*초기화)/.test(trimmed);
+          const ordinalOptionIdx =
+            activeCheckoutEditPanel === 'options'
+              ? extractOrdinalIndex(trimmed, curSummary.menu.options.length)
+              : null;
+          const matchedOptions = curSummary.menu.options.filter((opt, idx) => {
+            if (ordinalOptionIdx === idx) return true;
+            const cleanOpt = opt.name.replace(/\s+/g, '').toLowerCase();
+            return (
+              cleanInput.includes(cleanOpt) ||
+              (cleanInput.length >= 2 && cleanOpt.includes(cleanInput))
+            );
+          });
+          if (clearOptions || matchedOptions.length > 0) {
+            const isRemoveOpt = /(빼|제외|취소)/.test(trimmed);
+            let nextOptIds: string[];
+            if (clearOptions) {
+              nextOptIds = [];
+              changeNotes.push('기본 옵션');
+            } else if (isRemoveOpt) {
+              const removeSet = new Set(matchedOptions.map((o) => o.id));
+              nextOptIds = updatedDraft.selectedOptionIds.filter(
+                (id) => !removeSet.has(id)
+              );
+              changeNotes.push(
+                `${matchedOptions.map((o) => o.name).join(', ')} 제외`
+              );
+            } else {
+              const set = new Set(updatedDraft.selectedOptionIds);
+              for (const opt of matchedOptions) {
+                if (ordinalOptionIdx !== null && set.has(opt.id)) {
+                  set.delete(opt.id);
+                } else {
+                  set.add(opt.id);
+                }
+              }
+              nextOptIds = Array.from(set);
+              changeNotes.push(
+                `${matchedOptions.map((o) => o.name).join(', ')} 반영`
+              );
+            }
+            setStagedOptions((prev) => ({
+              ...prev,
+              [curSummary.menu.id]: nextOptIds,
+            }));
+            updatedDraft = { ...updatedDraft, selectedOptionIds: nextOptIds };
+            mutated = true;
+          }
+        }
+
+        const isNoteEdit = /(문\s*앞|벨|노크|조심히|전화|요청|적어)/.test(
+          trimmed
+        );
+        if (isNoteEdit) {
+          updatedDraft = { ...updatedDraft, customerNote: trimmed };
+          mutated = true;
+          changeNotes.push('요청사항');
+        }
+
         const isConfirm =
           /^(네|예|응|어|좋아|오케이|ok|확인|진행|결제|결재|주문|그대로)/.test(
             trimmed.toLowerCase()
@@ -2628,85 +2943,170 @@ export function AiChatOrderView({
           /(결제\s*해|결재\s*해|주문\s*해|진행\s*해|바로\s*결제|그대로\s*결제|그렇게\s*해|해\s*줘|할게)/.test(
             trimmed
           );
-        const isNoteEdit = /(문\s*앞|벨|노크|조심히|전화|요청|적어)/.test(
-          trimmed
-        );
 
-        // If user pivots back to browsing food tags/exclusions instead of confirming checkout, release checkout gracefully
+        if (isConfirm && !isNoteEdit) {
+          executeVoiceOrder(updatedDraft);
+          return;
+        }
+
+        if (mutated) {
+          const nextSummary = buildVoiceCheckoutSummary(updatedDraft);
+          const totalText = nextSummary
+            ? formatWon(nextSummary.finalTotal)
+            : formatWon(curSummary.finalTotal);
+          const spoken = `${changeNotes.join(', ')} 내용을 반영했어요. 총 ${totalText} 바로 결제할까요?`;
+          replyWithCheckoutDraft(
+            updatedDraft,
+            `${spoken} (예: "네, 결제해줘", "결제 수단", "배송방식")`,
+            spoken,
+            'none'
+          );
+          return;
+        }
+
         if (
-          hasFoodPreference &&
-          !matchesCurrentStagedDish &&
-          !spokenPay &&
-          !matchedDraftOpt &&
-          !isConfirm
+          /(배송\s*방식|배달\s*방식|배송\s*바꿔|배송\s*변경|배달\s*바꿔|배송\s*선택)/.test(
+            trimmed
+          )
         ) {
-          setVoiceCheckoutDraft(null);
-        } else {
-          let updatedDraft: VoiceCheckoutDraft = { ...voiceCheckoutDraft };
-          if (spokenPay) {
-            updatedDraft = { ...updatedDraft, paymentMethod: spokenPay };
-          }
-          if (spokenQty && currentSummary) {
-            updatedDraft = {
-              ...updatedDraft,
-              servings: Math.min(
-                spokenQty,
-                Math.max(1, currentSummary.menu.stock)
-              ),
-            };
-          }
-          if (matchedDraftOpt) {
-            const curOpts = updatedDraft.selectedOptionIds ?? [];
-            const isRemoving = /(빼|제외|취소)/.test(trimmed);
-            const nextOpts = isRemoving
-              ? curOpts.filter((id) => id !== matchedDraftOpt.id)
-              : curOpts.includes(matchedDraftOpt.id)
-                ? curOpts
-                : [...curOpts, matchedDraftOpt.id];
-            updatedDraft = { ...updatedDraft, selectedOptionIds: nextOpts };
-            setStagedOptions((prev) => ({
-              ...prev,
-              [updatedDraft.menuId]: nextOpts,
-            }));
-          }
-          if (isNoteEdit) {
-            updatedDraft = { ...updatedDraft, customerNote: trimmed };
-          }
-
-          if (isConfirm && !spokenQty && !isNoteEdit && !matchedDraftOpt) {
-            executeVoiceOrder(updatedDraft);
-            return;
-          }
-
-          if (spokenPay || spokenQty || matchedDraftOpt || isNoteEdit) {
-            openCheckoutDraftMessage(
-              updatedDraft,
-              matchedDraftOpt
-                ? `${matchedDraftOpt.name} 옵션을 반영했어요.`
-                : spokenPay
-                  ? '결제 수단을 반영했어요.'
-                  : '주문 내용을 수정했어요.'
+          const text =
+            '배송 방식을 열어드렸어요. 예: "동네 파트너", "자동 묶음배송", "한집 빠른배송" 또는 "2번"처럼 말씀해 보세요.';
+          const spoken =
+            '배송 방식을 열어드렸어요. 동네 파트너 배송, 자동 묶음배송, 한집 빠른배송 중 어떤 걸로 하실까요?';
+          replyWithCheckoutDraft(voiceCheckoutDraft, text, spoken, 'delivery');
+          return;
+        }
+        if (
+          /(결제\s*수단|결제\s*방법|결제\s*방식|결제\s*바꿔|결제\s*변경)/.test(
+            trimmed
+          )
+        ) {
+          const text =
+            '결제 수단을 열어드렸어요. 예: "토스페이", "네이버페이", "등록카드" 또는 "2번"처럼 말씀해 보세요.';
+          const spoken =
+            '결제 수단을 열어드렸어요. 카카오페이, 토스페이, 네이버페이, 등록카드 중에서 편한 걸 말씀해 주세요.';
+          replyWithCheckoutDraft(voiceCheckoutDraft, text, spoken, 'payment');
+          return;
+        }
+        if (
+          /(메뉴\s*추가|다른\s*메뉴|추가\s*메뉴|사이드\s*추가|더\s*담)/.test(
+            trimmed
+          )
+        ) {
+          if (otherStoreMenus.length > 0) {
+            const topNames = otherStoreMenus
+              .slice(0, 3)
+              .map((m) => m.name)
+              .join(', ');
+            const text = `${curSummary.store.name}의 추가 메뉴를 열어드렸어요. 예: "${otherStoreMenus[0].name}", "1번"처럼 말씀해 보세요.`;
+            const spoken = `${curSummary.store.name}의 추가 메뉴를 열어드렸어요. ${topNames} 중에서 어떤 메뉴를 담을까요?`;
+            replyWithCheckoutDraft(voiceCheckoutDraft, text, spoken, 'extras');
+          } else {
+            const spoken = `${curSummary.store.name}에 함께 추가할 다른 메뉴가 없어요. 이대로 바로 결제할까요?`;
+            replyWithCheckoutDraft(
+              voiceCheckoutDraft,
+              `${spoken} (예: "네, 결제해줘", "배송방식")`,
+              spoken,
+              'none'
             );
-            return;
           }
+          return;
+        }
+        if (!isSearchIntent && /(수량|개수|인분\s*바꿔|인분\s*변경)/.test(trimmed)) {
+          const text = `수량·옵션 창을 열어드렸어요. 현재 ${voiceCheckoutDraft.servings}인분이에요. 예: "2인분", "하나 더", "하나 빼줘"처럼 말씀해 보세요.`;
+          const spoken = `수량·옵션 창을 열어드렸어요. 현재 ${voiceCheckoutDraft.servings}인분인데 몇 인분으로 바꿀까요?`;
+          replyWithCheckoutDraft(voiceCheckoutDraft, text, spoken, 'options');
+          return;
+        }
+        if (!isSearchIntent && /(옵션|토핑)/.test(trimmed)) {
+          if (curSummary.menu.options.length > 0) {
+            const optNames = curSummary.menu.options
+              .map((o) => o.name)
+              .join(', ');
+            const text = `추가 옵션을 열어드렸어요. 예: "${curSummary.menu.options[0].name}", "옵션 빼줘", "1번"처럼 말씀해 보세요.`;
+            const spoken = `추가 옵션을 열어드렸어요. ${optNames} 중에서 원하시는 옵션을 말씀해 주세요.`;
+            replyWithCheckoutDraft(voiceCheckoutDraft, text, spoken, 'options');
+          } else {
+            const text =
+              '이 메뉴는 별도 추가 옵션이 없어요. 예: "2인분", "네, 결제해줘"처럼 말씀해 보세요.';
+            const spoken =
+              '이 메뉴는 별도 추가 옵션이 없어요. 수량을 바꾸시겠어요, 아니면 바로 결제할까요?';
+            replyWithCheckoutDraft(voiceCheckoutDraft, text, spoken, 'options');
+          }
+          return;
+        }
 
-          if (currentSummary) {
-            const rePrompt = `${currentSummary.paymentOption.label}로 최종 ${formatWon(currentSummary.finalTotal)} 결제할까요? 다른 음식을 원하시면 메뉴명을, 결제를 진행하려면 결제해줘라고 말씀해 주세요.`;
-            setMessages((prev) => [
-              ...prev,
-              {
-                id: `b-reask-${Date.now() + 1}`,
-                sender: 'bot',
-                text: rePrompt,
-                spokenText: rePrompt,
-                checkoutDraftSnapshot: voiceCheckoutDraft,
-                aiSource: 'rule',
-              },
-            ]);
-            return;
-          }
+        if (hasFoodPreference && !matchesCurrentStagedDish) {
+          setVoiceCheckoutDraft(null);
+          setActiveCheckoutEditPanel('none');
+        } else {
+          const rePrompt = `${curSummary.paymentOption.label}로 최종 ${formatWon(curSummary.finalTotal)} 결제할까요? 다른 음식을 원하시면 메뉴명을, 결제를 진행하려면 결제해줘라고 말씀해 주세요.`;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `b-reask-${Date.now() + 1}`,
+              sender: 'bot',
+              text: rePrompt,
+              spokenText: rePrompt,
+              checkoutDraftSnapshot: voiceCheckoutDraft,
+              aiSource: 'rule',
+            },
+          ]);
+          return;
         }
       }
+    } else if (
+      activeMenu &&
+      activeStore &&
+      !hasFoodPreference &&
+      !/(추천|찾아|검색|보여\s*줘)/.test(trimmed) &&
+      /(배송\s*방식|배달\s*방식|결제\s*수단|결제\s*방법|메뉴\s*추가|수량|옵션)/.test(
+        trimmed
+      )
+    ) {
+      const targetPanel: CheckoutEditPanel = /(배송\s*방식|배달\s*방식)/.test(
+        trimmed
+      )
+        ? 'delivery'
+        : /(결제\s*수단|결제\s*방법)/.test(trimmed)
+          ? 'payment'
+          : /(메뉴\s*추가)/.test(trimmed)
+            ? 'extras'
+            : 'options';
+      const qty = Math.min(
+        Math.max(
+          1,
+          stagedServings[activeMenu.id] ?? activeCondition.servings ?? 1
+        ),
+        Math.max(1, activeMenu.stock)
+      );
+      const initialDraft: VoiceCheckoutDraft = {
+        menuId: activeMenu.id,
+        servings: qty,
+        selectedOptionIds: stagedOptions[activeMenu.id] ?? [],
+        paymentMethod: 'kakaopay',
+        customerNote: defaultNote ?? '',
+      };
+      const panelLabel =
+        targetPanel === 'delivery'
+          ? '배송 방식'
+          : targetPanel === 'payment'
+            ? '결제 수단'
+            : targetPanel === 'extras'
+              ? '메뉴 추가'
+              : '수량 및 옵션';
+      const panelExample =
+        targetPanel === 'delivery'
+          ? '예: "동네 파트너", "자동 묶음배송", "한집 빠른배송"'
+          : targetPanel === 'payment'
+            ? '예: "토스페이", "네이버페이", "등록카드"'
+            : targetPanel === 'extras'
+              ? '예: "1번", "공기밥 추가"'
+              : '예: "2인분", "하나 더"';
+      const text = `${activeMenu.name} 주문 확인과 함께 ${panelLabel} 선택을 열어드렸어요. (${panelExample})`;
+      const spoken = `${activeMenu.name} 주문 확인과 함께 ${panelLabel} 선택을 열어드렸어요. 원하시는 내용을 말씀해 주세요.`;
+      replyWithCheckoutDraft(initialDraft, text, spoken, targetPanel);
+      return;
     }
 
     // 1-2. Ask about other menus inside the currently active store
@@ -2716,30 +3116,7 @@ export function AiChatOrderView({
         trimmed
       )
     ) {
-      const storeOtherMenus = (menusByStore.get(activeStore.id) ?? []).filter(
-        (m) => !m.isSoldOut && m.stock > 0
-      );
-      if (storeOtherMenus.length > 0) {
-        const previewText = storeOtherMenus
-          .slice(0, 4)
-          .map((m) => `${m.name}(${formatWon(getEffectiveMenuPrice(m))})`)
-          .join(', ');
-        const replyText = `${activeStore.name}에는 총 ${storeOtherMenus.length}개 메뉴가 있어요: ${previewText}. 아래 카드나 '가게 메뉴' 버튼으로 함께 담아보세요!`;
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `b-storemenus-${Date.now() + 1}`,
-            sender: 'bot',
-            text: replyText,
-            spokenText: replyText,
-            matchedMenuIds: storeOtherMenus.slice(0, 4).map((m) => m.id),
-            stagedMenuId: activeMenu?.id ?? storeOtherMenus[0].id,
-            servings: 1,
-            aiSource: 'rule',
-          },
-        ]);
-        return;
-      }
+      if (handleSpecialRoute('store_menus')) return;
     }
 
     // 2. Ask about other recommended choices or reject current choice
@@ -3178,201 +3555,24 @@ export function AiChatOrderView({
 
     // Event / coupon / closing-sale routing
     if (/(이벤트|행사|혜택|할인\s*맛집|할인되)/.test(trimmed)) {
-      const eventStoreIds = new Set([
-        ...Array.from(activePromoByStore.keys()),
-        ...Array.from(activeCouponByStore.keys()),
-      ]);
-      const candidateEventMenus = menus.filter((m) => {
-        const st = storeMap.get(m.storeId);
-        if (!st || !st.isOpen || m.isSoldOut || m.stock <= 0) return false;
-        const hasOffer =
-          eventStoreIds.has(st.id) || (m.closingDiscountPercent ?? 0) > 0;
-        if (!hasOffer) return false;
-        return (
-          !hasDeliverableInArea ||
-          isStoreDeliverableToLocation(st, activeLocation)
-        );
-      });
-      const fallbackEventMenus =
-        candidateEventMenus.length > 0
-          ? candidateEventMenus
-          : menus.filter((m) => {
-              const st = storeMap.get(m.storeId);
-              return (
-                Boolean(st?.isOpen) &&
-                !m.isSoldOut &&
-                m.stock > 0 &&
-                (eventStoreIds.has(m.storeId) ||
-                  (m.closingDiscountPercent ?? 0) > 0)
-              );
-            });
-      const topEventMenus = fallbackEventMenus.slice(0, 3);
-      if (topEventMenus.length > 0) {
-        const firstM = topEventMenus[0];
-        const firstSt = storeMap.get(firstM.storeId);
-        const evSpoken = `${firstSt?.name ?? '인기 매장'} 등 가게 이벤트·쿠폰 혜택이 적용되는 메뉴 ${topEventMenus.length}곳을 찾았어요. 바로 주문할까요?`;
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `b-event-${Date.now() + 1}`,
-            sender: 'bot',
-            text: `점주 자체 이벤트·쿠폰 또는 마감 할인이 진행 중인 가게 ${topEventMenus.length}곳을 찾았어요! 착한가격(매장 동일가)에 추가 혜택까지 받으실 수 있습니다.`,
-            spokenText: evSpoken,
-            matchedMenuIds: topEventMenus.map((m) => m.id),
-            servings: 1,
-            stagedMenuId: topEventMenus[0].id,
-            aiSource: 'rule',
-          },
-        ]);
-        return;
-      }
+      if (handleSpecialRoute('events')) return;
     }
 
     // Special local-commerce intent routing (마감특가 / 시장묶음 / 공동구매 / B2B / 릴레이쿠폰)
     if (/(마감|타임세일|떨이|잔여\s*특가)/.test(trimmed)) {
-      const closingMenus = menus
-        .filter((m) => {
-          const st = storeMap.get(m.storeId);
-          return (
-            Boolean(st?.isOpen) &&
-            !m.isSoldOut &&
-            m.stock > 0 &&
-            (m.closingDiscountPercent ?? 0) > 0 &&
-            (!hasDeliverableInArea ||
-              (st ? isStoreDeliverableToLocation(st, activeLocation) : false))
-          );
-        })
-        .slice(0, 3);
-
-      const firstClosing = closingMenus[0];
-      const firstClosingStore = firstClosing
-        ? storeMap.get(firstClosing.storeId)
-        : undefined;
-      const closingSpoken =
-        firstClosing && firstClosingStore
-          ? `${activeLocation?.areaName ?? '동네'} 마감 특가 ${closingMenus.length}곳을 찾았어요. 1순위는 ${firstClosingStore.name} ${firstClosing.name} ${formatWon(getEffectiveMenuPrice(firstClosing))}입니다. 바로 결제할까요?`
-          : '현재 지역 마감 특가가 잠시 소진되었어요. 다른 메뉴를 찾아드릴까요?';
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `b-closing-${Date.now() + 1}`,
-          sender: 'bot',
-          text:
-            closingMenus.length > 0
-              ? `지금 바로 배달 가능한 마감 특가(최대 30% 할인) 메뉴 ${closingMenus.length}곳을 찾았어요! 매장 동일가 기준에서 추가 할인되어 바로 결제하실 수 있어요.`
-              : '현재 진행 중인 마감 특가 메뉴가 잠시 소진되었습니다. 대신 배달 가능한 일반 매장 동일가 인기 메뉴를 찾아드릴까요?',
-          spokenText: closingSpoken,
-          matchedMenuIds: closingMenus.map((m) => m.id),
-          servings: 1,
-          stagedMenuId: closingMenus[0]?.id,
-          aiSource: 'rule',
-        },
-      ]);
-      return;
+      if (handleSpecialRoute('closing_sale')) return;
     }
 
     if (/(심부름|장보기|세탁소|픽업\s*대행)/.test(trimmed)) {
-      const errandText =
-        '동네 장보기·편의점 생필품·세탁소 수령 등 생활 심부름을 요청하시면 가까운 파트너와 바로 매칭해 드려요.';
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `b-errand-${Date.now() + 1}`,
-          sender: 'bot',
-          text: errandText,
-          spokenText: errandText,
-          actionLink: onOpenErrand
-            ? {
-                label: '생활 심부름 요청하러 가기 →',
-                target: 'errand',
-              }
-            : undefined,
-          aiSource: 'rule',
-        },
-      ]);
-      return;
+      if (handleSpecialRoute('errand')) return;
     }
 
     if (/(단체|회의|오피스|법인|야근\s*식사)/.test(trimmed)) {
-      const b2bText =
-        '오피스·회의 단체 주문은 원하는 시간 예약과 법인/개인카드·계좌이체 즉시 결제, 거래명세표 발급까지 한 번에 가능합니다.';
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `b-b2b-${Date.now() + 1}`,
-          sender: 'bot',
-          text: b2bText,
-          spokenText: b2bText,
-          actionLink: onOpenB2BMeal
-            ? {
-                label: 'B2B 기업 단체 선주문 열기 →',
-                target: 'b2b',
-              }
-            : undefined,
-          aiSource: 'rule',
-        },
-      ]);
-      return;
+      if (handleSpecialRoute('b2b')) return;
     }
 
     if (/(릴레이|옆집|쿠폰)/.test(trimmed)) {
-      const relayCandidate =
-        menus.find((m) => {
-          const st = storeMap.get(m.storeId);
-          return (
-            Boolean(st?.isOpen) &&
-            !m.isSoldOut &&
-            m.stock > 0 &&
-            (st?.categoryGroup === '카페·디저트' ||
-              st?.categoryGroup === '카페/디저트' ||
-              st?.categoryGroup === '분식·야식' ||
-              st?.categoryGroup === '분식/야식') &&
-            (!hasDeliverableInArea ||
-              (st ? isStoreDeliverableToLocation(st, activeLocation) : false))
-          );
-        }) ??
-        menus.find((m) => {
-          const st = storeMap.get(m.storeId);
-          return (
-            Boolean(st?.isOpen) &&
-            !m.isSoldOut &&
-            m.stock > 0 &&
-            (!hasDeliverableInArea ||
-              (st ? isStoreDeliverableToLocation(st, activeLocation) : false))
-          );
-        });
-
-      const relayStore = relayCandidate
-        ? storeMap.get(relayCandidate.storeId)
-        : undefined;
-
-      const relayText =
-        relayCandidate && relayStore
-          ? `배달 가능한 이웃 매장 '${relayStore.name}'에서 옆집 릴레이 1,000원 할인 쿠폰을 바로 쓰실 수 있어요!`
-          : '인근 골목상권 릴레이 쿠폰 적용 가능한 매장을 확인해 보세요.';
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `b-relay-${Date.now() + 1}`,
-          sender: 'bot',
-          text: relayText,
-          spokenText: relayText,
-          matchedMenuIds: relayCandidate ? [relayCandidate.id] : [],
-          servings: 1,
-          stagedMenuId: relayCandidate?.id,
-          actionLink:
-            relayCandidate && onUseRelayCoupon
-              ? {
-                  label: `${relayStore?.name ?? '옆집 매장'} 릴레이 1,000원 할인 주문 →`,
-                  relayMenuId: relayCandidate.id,
-                }
-              : undefined,
-          aiSource: 'rule',
-        },
-      ]);
-      return;
+      if (handleSpecialRoute('relay_coupon')) return;
     }
 
     let merged = mergeConversationalCondition(activeCondition, trimmed);
@@ -3403,12 +3603,17 @@ export function AiChatOrderView({
         })
       );
       setIsAnalyzing(true);
-      const aiResult = await parseConditionWithAI(trimmed, activeCondition);
-      setIsAnalyzing(false);
-      if (aiResult.source === 'gemini') {
-        merged = aiResult.condition;
-        aiSource = 'gemini';
-        aiConversationalReply = aiResult.conversationalReply;
+      isAnalyzingRef.current = true;
+      try {
+        const aiResult = await parseConditionWithAI(trimmed, activeCondition);
+        if (aiResult.source === 'gemini') {
+          merged = aiResult.condition;
+          aiSource = 'gemini';
+          aiConversationalReply = aiResult.conversationalReply;
+        }
+      } finally {
+        setIsAnalyzing(false);
+        isAnalyzingRef.current = false;
       }
     }
 
@@ -3814,13 +4019,24 @@ export function AiChatOrderView({
               끊고 말하기
             </button>
           ) : isListening ? (
-            <button
-              type="button"
-              onClick={handleMicToggle}
-              className="easy-compact min-h-[40px] px-3.5 py-1.5 rounded-xl bg-white hover:bg-red-50 border border-[#DC2626] text-[#B91C1C] text-[13.5px] font-extrabold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-            >
-              마이크 끄기
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {interimTranscript.trim() && (
+                <button
+                  type="button"
+                  onClick={() => stopVoiceRef.current?.({ flush: true })}
+                  className="easy-compact min-h-[40px] px-3 py-1.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[13px] font-extrabold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  바로 전송
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleMicToggle}
+                className="easy-compact min-h-[40px] px-3.5 py-1.5 rounded-xl bg-white hover:bg-red-50 border border-[#DC2626] text-[#B91C1C] text-[13.5px] font-extrabold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                마이크 끄기
+              </button>
+            </div>
           ) : !isAnalyzing ? (
             <button
               type="button"

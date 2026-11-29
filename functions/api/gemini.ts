@@ -70,7 +70,10 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         contents: [{ parts }],
         generationConfig: {
           responseMimeType: 'application/json',
-          maxOutputTokens: 1536,
+          maxOutputTokens: 2048,
+          thinkingConfig: {
+            thinkingLevel: 'low',
+          },
           temperature:
             typeof body.temperature === 'number' ? body.temperature : 0.2,
         },
@@ -94,11 +97,19 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
 
   const data = (await upstream.json()) as {
     candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> };
+      content?: { parts?: Array<{ text?: string; thought?: boolean }> };
     }>;
   };
 
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+  const responseParts = data.candidates?.[0]?.content?.parts ?? [];
+  const nonThoughtText = responseParts
+    .filter((p) => !p.thought && typeof p.text === 'string')
+    .map((p) => p.text ?? '')
+    .join('')
+    .trim();
+  const text =
+    nonThoughtText ||
+    responseParts.map((p) => p.text ?? '').join('').trim();
 
   return new Response(JSON.stringify({ text }), {
     status: 200,

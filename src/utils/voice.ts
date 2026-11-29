@@ -40,6 +40,8 @@ export function getSpeechRecognitionConstructor(): SpeechRecognitionConstructor 
   return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }
 
+export type StopVoiceFn = (options?: { flush?: boolean }) => void;
+
 export function mergeTranscriptParts(base: string, next: string): string {
   const cleanBase = base.trim().replace(/\s+/g, ' ');
   const cleanNext = next.trim().replace(/\s+/g, ' ');
@@ -55,7 +57,7 @@ export function mergeTranscriptParts(base: string, next: string): string {
   if (compactNext.startsWith(compactBase)) {
     return cleanNext;
   }
-  if (compactBase.endsWith(compactNext)) {
+  if (compactBase.startsWith(compactNext) || compactBase.endsWith(compactNext)) {
     return cleanBase;
   }
 
@@ -65,6 +67,22 @@ export function mergeTranscriptParts(base: string, next: string): string {
   for (let k = maxOverlap; k >= 1; k -= 1) {
     if (baseTokens.slice(-k).join(' ') === nextTokens.slice(0, k).join(' ')) {
       return [...baseTokens, ...nextTokens.slice(k)].join(' ');
+    }
+  }
+
+  const maxCharOverlap = Math.min(compactBase.length, compactNext.length);
+  for (let c = maxCharOverlap; c >= 2; c -= 1) {
+    if (compactBase.slice(-c) === compactNext.slice(0, c)) {
+      let seen = 0;
+      let cutPos = 0;
+      while (cutPos < cleanNext.length && seen < c) {
+        if (!/\s/.test(cleanNext[cutPos])) {
+          seen += 1;
+        }
+        cutPos += 1;
+      }
+      const remainder = cleanNext.slice(cutPos);
+      return remainder ? `${cleanBase}${remainder}` : cleanBase;
     }
   }
 
@@ -78,8 +96,9 @@ export function startKoreanVoiceInput(callbacks: {
   onUnavailableOrError: () => void;
   onEnd: () => void;
   continuous?: boolean;
+  singleUtterance?: boolean;
   utterancePauseMs?: number;
-}): () => void {
+}): StopVoiceFn {
   const Ctor = getSpeechRecognitionConstructor();
   if (!Ctor) {
     callbacks.onErrorCode?.('not-supported');
@@ -88,14 +107,24 @@ export function startKoreanVoiceInput(callbacks: {
     return () => {};
   }
 
+  const useBufferedCapture = Boolean(callbacks.continuous || callbacks.singleUtterance);
   let stopped = false;
+  let endNotified = false;
   let deliveredFinal = false;
   let processedFinalCount = 0;
+  let lastSeenResultLength = 0;
   let bufferedFinal = '';
   let latestInterim = '';
   let flushTimer: number | null = null;
   let lastContinuousFinal = '';
+  let lastFlushedCompact = '';
   let lastContinuousFinalAt = 0;
+
+  const notifyEndOnce = () => {
+    if (endNotified) return;
+    endNotified = true;
+    callbacks.onEnd();
+  };
 
   const clearFlushTimer = () => {
     if (flushTimer !== null) {
@@ -104,43 +133,63 @@ export function startKoreanVoiceInput(callbacks: {
     }
   };
 
-  const flushBufferedUtterance = () => {
-    clearFlushTimer();
-    const candidate = mergeTranscriptParts(bufferedFinal, latestInterim).trim();
-    bufferedFinal = '';
-    latestInterim = '';
-    if (!candidate) return;
-
-    const isShortAffirm = /^(네|예|응|어)$/.test(candidate);
-    if (candidate.length < 2 && !isShortAffirm) {
-      return;
-    }
-
-    const nowTs = Date.now();
-    if (
-      candidate === lastContinuousFinal &&
-      nowTs - lastContinuousFinalAt < 2500
-    ) {
-      return;
-    }
-
-    lastContinuousFinal = candidate;
-    lastContinuousFinalAt = nowTs;
-    callbacks.onInterim?.('');
-    callbacks.onTranscript(candidate);
-  };
-
   try {
     const recognition = new Ctor();
     recognition.lang = 'ko-KR';
-    recognition.continuous = Boolean(callbacks.continuous);
-    recognition.interimResults = Boolean(callbacks.onInterim || callbacks.continuous);
+    recognition.continuous = useBufferedCapture;
+    recognition.interimResults = Boolean(callbacks.onInterim || useBufferedCapture);
     recognition.maxAlternatives = 1;
+
+    const flushBufferedUtterance = () => {
+      clearFlushTimer();
+      const candidate = mergeTranscriptParts(bufferedFinal, latestInterim).trim();
+      processedFinalCount = Math.max(processedFinalCount, lastSeenResultLength);
+      bufferedFinal = '';
+      latestInterim = '';
+      if (!candidate) return;
+
+      const isShortAffirm = /^(네|예|응|어)$/.test(candidate);
+      if (candidate.length < 2 && !isShortAffirm) {
+        return;
+      }
+
+      const compactCandidate = candidate.replace(/\s+/g, '');
+      const nowTs = Date.now();
+      if (
+        nowTs - lastContinuousFinalAt < 2500 &&
+        (candidate === lastContinuousFinal ||
+          (lastFlushedCompact &&
+            (compactCandidate === lastFlushedCompact ||
+              lastFlushedCompact.startsWith(compactCandidate))))
+      ) {
+        return;
+      }
+
+      lastContinuousFinal = candidate;
+      lastFlushedCompact = compactCandidate;
+      lastContinuousFinalAt = nowTs;
+      callbacks.onInterim?.('');
+
+      if (callbacks.singleUtterance) {
+        stopped = true;
+        try {
+          recognition.stop();
+        } catch {
+          // ignore stop errors
+        }
+        callbacks.onTranscript(candidate);
+        notifyEndOnce();
+        return;
+      }
+
+      callbacks.onTranscript(candidate);
+    };
 
     recognition.onresult = (event) => {
       if (stopped) return;
 
-      if (callbacks.continuous) {
+      if (useBufferedCapture) {
+        lastSeenResultLength = event.results.length;
         if (event.results.length < processedFinalCount) {
           processedFinalCount = 0;
         }
@@ -160,14 +209,12 @@ export function startKoreanVoiceInput(callbacks: {
           if (!part) continue;
           if (res.isFinal) {
             processedFinalCount = i + 1;
-            const confidence = alt?.confidence;
-            const isShortAffirm = /^(네|예|응|어)$/.test(part);
+            const compactPart = part.replace(/\s+/g, '');
             if (
-              typeof confidence === 'number' &&
-              confidence > 0 &&
-              confidence < 0.38 &&
-              !isShortAffirm &&
-              !bufferedFinal
+              Date.now() - lastContinuousFinalAt < 2500 &&
+              lastFlushedCompact &&
+              (compactPart === lastFlushedCompact ||
+                lastFlushedCompact.startsWith(compactPart))
             ) {
               continue;
             }
@@ -183,15 +230,16 @@ export function startKoreanVoiceInput(callbacks: {
 
         clearFlushTimer();
         if (combinedPreview) {
-          const pauseMs = callbacks.utterancePauseMs ?? 1350;
+          const pauseMs = callbacks.utterancePauseMs ?? 1750;
           const isQuickCommand =
+            !latestInterim &&
             /^(네|예|응|어|아니|아니요|취소|그만|닫아|다음\s*메뉴|결제해\s*줘|마이크\s*꺼)$/.test(
               bufferedFinal
             );
           const delayMs = latestInterim
-            ? Math.max(pauseMs + 850, 2200)
+            ? Math.max(pauseMs + 950, 2600)
             : isQuickCommand
-              ? 750
+              ? 800
               : pauseMs;
           flushTimer = window.setTimeout(() => {
             if (!stopped) {
@@ -253,32 +301,38 @@ export function startKoreanVoiceInput(callbacks: {
 
     recognition.onend = () => {
       clearFlushTimer();
-      if (!stopped && callbacks.continuous && (bufferedFinal || latestInterim)) {
+      if (!stopped && useBufferedCapture && (bufferedFinal || latestInterim)) {
         flushBufferedUtterance();
       }
       if (!stopped) {
-        callbacks.onEnd();
+        notifyEndOnce();
       }
     };
 
     recognition.start();
 
-    return () => {
-      stopped = true;
+    return (options?: { flush?: boolean }) => {
+      if (stopped) return;
       clearFlushTimer();
-      bufferedFinal = '';
-      latestInterim = '';
-      try {
-        recognition.stop();
-      } catch {
-        // ignore stop errors
+      if (options?.flush && (bufferedFinal || latestInterim)) {
+        flushBufferedUtterance();
       }
-      callbacks.onEnd();
+      if (!stopped) {
+        stopped = true;
+        bufferedFinal = '';
+        latestInterim = '';
+        try {
+          recognition.stop();
+        } catch {
+          // ignore stop errors
+        }
+        notifyEndOnce();
+      }
     };
   } catch {
     callbacks.onErrorCode?.('start-failed');
     callbacks.onUnavailableOrError();
-    callbacks.onEnd();
+    notifyEndOnce();
     return () => {};
   }
 }

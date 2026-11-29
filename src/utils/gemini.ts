@@ -1,32 +1,113 @@
 import { AVAILABLE_TAGS } from '../data/seedData';
-import { ParsedCondition, PaymentMethod, Review } from '../types/alle';
-import { parseConditionInput } from './parser';
+import {
+  DeliveryMethod,
+  ParsedCondition,
+  PaymentMethod,
+  Review,
+} from '../types/alle';
+import { ALL_FOOD_TAGS, parseConditionInput } from './parser';
 
 let serverProxyAvailable: boolean | null = null;
+let serverProxyFailedAt = 0;
 let serverProxyCheckPromise: Promise<boolean> | null = null;
 
 export async function checkServerGeminiAvailable(): Promise<boolean> {
-  if (serverProxyAvailable !== null) return serverProxyAvailable;
+  if (serverProxyAvailable === true) return true;
+  if (
+    serverProxyAvailable === false &&
+    Date.now() - serverProxyFailedAt < 15_000
+  ) {
+    return false;
+  }
   if (serverProxyCheckPromise) return serverProxyCheckPromise;
 
   serverProxyCheckPromise = fetch('/api/gemini', { method: 'GET' })
     .then(async (res) => {
       if (!res.ok) {
         serverProxyAvailable = false;
+        serverProxyFailedAt = Date.now();
         return false;
       }
       const json = (await res.json().catch(() => null)) as {
         available?: boolean;
       } | null;
-      serverProxyAvailable = Boolean(json?.available);
-      return serverProxyAvailable;
+      const ok = Boolean(json?.available);
+      serverProxyAvailable = ok;
+      if (!ok) {
+        serverProxyFailedAt = Date.now();
+      }
+      return ok;
     })
     .catch(() => {
       serverProxyAvailable = false;
+      serverProxyFailedAt = Date.now();
       return false;
+    })
+    .finally(() => {
+      serverProxyCheckPromise = null;
     });
 
   return serverProxyCheckPromise;
+}
+
+export function normalizePaymentMethod(raw: unknown): PaymentMethod | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+
+  const directMap: Record<string, PaymentMethod> = {
+    kakaopay: 'kakaopay',
+    tosspay: 'tosspay',
+    naverpay: 'naverpay',
+    card_oneclick: 'card_oneclick',
+    openbanking: 'openbanking',
+    alle_pay: 'alle_pay',
+    local_currency: 'local_currency',
+    b2b_meal_point: 'b2b_meal_point',
+    corporate_card: 'corporate_card',
+    personal_card: 'personal_card',
+    bank_transfer: 'bank_transfer',
+    // Legacy/alias mappings
+    card: 'card_oneclick',
+    daeguro_pay: 'local_currency',
+    corporate_meal: 'b2b_meal_point',
+  };
+
+  if (directMap[lower]) return directMap[lower];
+  if (lower.includes('카카오')) return 'kakaopay';
+  if (lower.includes('토스')) return 'tosspay';
+  if (lower.includes('네이버')) return 'naverpay';
+  if (lower.includes('오픈뱅킹') || lower.includes('계좌')) return 'openbanking';
+  if (lower.includes('바로페이') || lower.includes('baro') || lower.includes('alle')) {
+    return 'alle_pay';
+  }
+  if (lower.includes('지역화폐') || lower.includes('대구로') || lower.includes('동백전')) {
+    return 'local_currency';
+  }
+  if (lower.includes('식대') || lower.includes('법인')) return 'b2b_meal_point';
+  if (lower.includes('카드')) return 'card_oneclick';
+  return null;
+}
+
+export function normalizeDeliveryMethod(raw: unknown): DeliveryMethod | null {
+  if (typeof raw !== 'string') return null;
+  const lower = raw.trim().toLowerCase();
+  if (
+    lower === 'partner_direct' ||
+    lower === 'auto_bundle' ||
+    lower === 'single_express'
+  ) {
+    return lower;
+  }
+  if (lower.includes('묶음') || lower.includes('알뜰')) return 'auto_bundle';
+  if (lower.includes('한집') || lower.includes('빠른') || lower.includes('단건')) {
+    return 'single_express';
+  }
+  if (lower.includes('파트너') || lower.includes('기본') || lower.includes('일반')) {
+    return 'partner_direct';
+  }
+  return null;
 }
 
 export function isServerProxyAvailable(): boolean {
@@ -94,10 +175,10 @@ export async function parseConditionWithAI(
 
   try {
     const prompt = `당신은 전국 매장 동일가 배달앱 'Baro'의 AI 주문 파서입니다.
-사용자의 자연어 주문 요청을 분석해 아래 JSON 형식으로만 응답하세요.
+사용자의 자연어 주문 요청 문장 전체를 맥락까지 함께 분석해 아래 JSON 형식으로만 응답하세요.
 
 사용 가능한 표준 태그 목록:
-${AVAILABLE_TAGS.join(', ')}
+${ALL_FOOD_TAGS.join(', ')}
 
 이전 대화 조건(참고용):
 ${
@@ -106,6 +187,7 @@ ${
         servings: previousCondition.servings,
         tags: previousCondition.tags,
         excludeTags: previousCondition.excludeTags ?? [],
+        keywords: previousCondition.keywords ?? [],
         maxBudget: previousCondition.maxBudget,
         maxMinutes: previousCondition.maxMinutes,
       })
@@ -119,6 +201,7 @@ ${
   "servings": number (기본 1, 인원 언급 없으면 이전 조건 또는 1),
   "tags": string[] (반드시 위 표준 태그 목록 중에서 의미상 가장 잘 맞는 태그 1~4개 선택. 예: "어제 회식해서 속 쓰린데 안 맵고 따뜻한 거" -> ["해장", "국물", "순한맛", "담백한"]),
   "excludeTags": string[] (제외해야 할 표준 태그 목록. 예: "안 매운", "매운거 빼고" -> ["얼큰한"], 없으면 빈 배열),
+  "keywords": string[] (문장에 언급된 구체적 메뉴명/가게명/재료 키워드 0~3개. 예: ["사골국밥", "만두"], 없으면 빈 배열),
   "maxBudget": number | null (총액 예산 원 단위, 언급 없으면 null),
   "maxMinutes": number | null (도착 제한 시간 분 단위, 언급 없으면 null),
   "conversationalReply": string (사용자의 상황과 컨디션에 공감하며 메뉴를 제안하는 1~2문장의 자연스러운 한국어 안내)
@@ -130,6 +213,7 @@ ${
       servings?: number;
       tags?: string[];
       excludeTags?: string[];
+      keywords?: string[];
       maxBudget?: number | null;
       maxMinutes?: number | null;
       conversationalReply?: string;
@@ -140,14 +224,21 @@ ${
     }
 
     const validTags = Array.isArray(data.tags)
-      ? data.tags.filter((t) => (AVAILABLE_TAGS as readonly string[]).includes(t))
+      ? data.tags.filter((t) => (ALL_FOOD_TAGS as readonly string[]).includes(t))
       : ruleFallback.tags;
 
     const validExcludeTags = Array.isArray(data.excludeTags)
       ? data.excludeTags.filter((t) =>
-          (AVAILABLE_TAGS as readonly string[]).includes(t)
+          (ALL_FOOD_TAGS as readonly string[]).includes(t)
         )
       : ruleFallback.excludeTags ?? [];
+
+    const validKeywords = Array.isArray(data.keywords)
+      ? data.keywords
+          .filter((k): k is string => typeof k === 'string')
+          .map((k) => k.trim())
+          .filter((k) => k.length >= 2)
+      : [];
 
     const mergedExcludeTags = Array.from(
       new Set([...(ruleFallback.excludeTags ?? []), ...validExcludeTags])
@@ -163,6 +254,7 @@ ${
         (t) => !mergedExcludeTags.includes(t)
       ),
       excludeTags: mergedExcludeTags,
+      keywords: validKeywords,
       maxBudget:
         typeof data.maxBudget === 'number' && data.maxBudget > 0
           ? Math.round(data.maxBudget)
@@ -178,6 +270,7 @@ ${
       unknownTokens: [],
       needsConfirmation:
         validTags.length === 0 &&
+        validKeywords.length === 0 &&
         mergedExcludeTags.length === 0 &&
         ruleFallback.needsConfirmation,
     };
@@ -410,25 +503,43 @@ export type ChatActionIntent =
   | 'order_current'
   | 'toggle_option'
   | 'change_quantity'
+  | 'update_checkout'
+  | 'open_checkout_panel'
   | 'add_to_cart'
   | 'confirm_checkout'
   | 'cancel_checkout'
   | 'ask_menu_info'
   | 'switch_next'
+  | 'special_route'
   | 'chitchat';
 
 export interface ChatTurnUnderstanding {
   action: ChatActionIntent;
-  pickedIndex?: number;
+  pickedIndex?: number | null;
   optionIdsToAdd?: string[];
   optionIdsToRemove?: string[];
+  extraMenuIdsToAdd?: string[];
+  extraMenuIdsToRemove?: string[];
   servings?: number | null;
+  deliveryMethod?: DeliveryMethod | null;
   paymentMethod?: PaymentMethod | null;
+  editPanel?: 'options' | 'payment' | 'delivery' | 'extras' | null;
   customerNote?: string | null;
+  pivotSort?: 'cheaper' | 'faster' | 'top_rated' | 'low_fee' | null;
+  specialRoute?:
+    | 'events'
+    | 'closing_sale'
+    | 'errand'
+    | 'b2b'
+    | 'relay_coupon'
+    | 'store_menus'
+    | null;
+  autoOpenCheckout?: boolean;
   searchCondition?: {
     servings?: number;
     tags?: string[];
     excludeTags?: string[];
+    keywords?: string[];
     maxBudget?: number | null;
     maxMinutes?: number | null;
   };
@@ -440,6 +551,9 @@ export interface ChatTurnContext {
   recentMessages: Array<{ sender: 'user' | 'bot'; text: string }>;
   activeAreaName?: string;
   inCheckoutConfirm: boolean;
+  currentDeliveryMethod?: DeliveryMethod;
+  currentPaymentMethod?: PaymentMethod;
+  activeEditPanel?: 'none' | 'options' | 'payment' | 'delivery' | 'extras';
   activeCondition: ParsedCondition;
   focusedMenu?: {
     id: string;
@@ -454,6 +568,11 @@ export interface ChatTurnContext {
     rating: number;
     reviewSnippet?: string;
   };
+  otherStoreMenus?: Array<{
+    id: string;
+    name: string;
+    price: number;
+  }>;
   recommendedList?: Array<{
     index: number;
     id: string;
@@ -477,21 +596,26 @@ export async function understandChatTurnWithAI(
       .join('\n');
 
     const prompt = `당신은 AI 생활주문 플랫폼 'Baro(바로)'의 한국어 대화형 주문 어시스턴트입니다.
-사용자의 마지막 발화와 직전 대화 맥락, 현재 보고 있는 메뉴/결제 상태를 정확히 이해해 다음에 수행할 액션과 자연스러운 응답을 JSON으로만 반환하세요.
+단어나 키워드 하나만 보지 말고, 사용자의 마지막 발화 문장 전체와 직전 대화 맥락, 현재 보고 있는 메뉴/결제 상태를 종합적으로 이해하여 다음에 수행할 액션(복합 요청 포함)과 자연스러운 응답을 JSON으로만 반환하세요.
 
 [현재 상태]
 - 배달 지역: ${ctx.activeAreaName ?? '대구 수성구 범어동'}
 - 결제 확인창 열림 여부(inCheckoutConfirm): ${ctx.inCheckoutConfirm}
+- 현재 열린 결제 편집 패널(activeEditPanel): ${ctx.activeEditPanel ?? 'none'}
+- 현재 선택된 배송 방식(currentDeliveryMethod): ${ctx.currentDeliveryMethod ?? 'partner_direct'}
+- 현재 선택된 결제 수단(currentPaymentMethod): ${ctx.currentPaymentMethod ?? 'kakaopay'}
 - 현재 선택/포커스된 메뉴: ${ctx.focusedMenu ? JSON.stringify(ctx.focusedMenu) : '없음'}
-- 직전 추천 메뉴 목록: ${ctx.recommendedList && ctx.recommendedList.length > 0 ? JSON.stringify(ctx.recommendedList) : '없음'}
-- 현재 검색 조건: ${JSON.stringify({
+- 같은 가게의 추가 가능 메뉴 목록(otherStoreMenus): ${ctx.otherStoreMenus && ctx.otherStoreMenus.length > 0 ? JSON.stringify(ctx.otherStoreMenus.slice(0, 8)) : '없음'}
+- 직전 추천 메뉴 목록(recommendedList): ${ctx.recommendedList && ctx.recommendedList.length > 0 ? JSON.stringify(ctx.recommendedList) : '없음'}
+- 현재 검색 조건(activeCondition): ${JSON.stringify({
       servings: ctx.activeCondition.servings,
       tags: ctx.activeCondition.tags,
       excludeTags: ctx.activeCondition.excludeTags ?? [],
+      keywords: ctx.activeCondition.keywords ?? [],
       maxBudget: ctx.activeCondition.maxBudget,
       maxMinutes: ctx.activeCondition.maxMinutes,
     })}
-- 사용 가능한 표준 음식 태그: ${AVAILABLE_TAGS.join(', ')}
+- 사용 가능한 표준 음식 태그(ALL_FOOD_TAGS): ${ALL_FOOD_TAGS.join(', ')}
 
 [최근 대화 기록]
 ${historyText || '없음'}
@@ -499,36 +623,54 @@ ${historyText || '없음'}
 [사용자 마지막 발화]
 "${ctx.userInput}"
 
-[분류 규칙]
-1. order_current: 현재 포커스/추천된 메뉴를 주문하려는 의도 ("이거 주문해줘", "이걸로 할게", "응 시켜줘").
-2. confirm_checkout: 결제 확인창(inCheckoutConfirm=true)에서 결제를 승인하거나 결제수단을 말할 때 ("네 결제해줘", "그대로 결제", "카카오페이로 해줘").
-3. cancel_checkout: 결제/주문을 취소하거나 보류할 때 ("취소해줘", "잠깐만 그만").
-4. toggle_option: 현재 메뉴의 추가 옵션을 넣거나 빼거나, 옵션이 뭐 있는지 물을 때. optionIdsToAdd / optionIdsToRemove에 focusedMenu.options의 정확한 id를 넣으세요.
-5. change_quantity: 현재 메뉴 수량(인분)을 바꿀 때 (예: "2인분으로 바꿔줘").
-6. pick_recommended: 추천 목록(recommendedList) 중 특정 번호(0부터 시작)나 매장/메뉴를 고를 때.
-7. switch_next: 현재 메뉴 말고 다른 추천/다음 메뉴를 보여달라고 할 때 ("다른 거", "이거 말고", "더 싼 거").
-8. ask_menu_info: 현재 메뉴의 배달시간, 가격, 배달비, 리뷰 등에 대해 질문할 때. replyText에 현재 상태 숫자로 정확히 답하세요.
-9. add_to_cart: 장바구니에 담아달라고 할 때.
-10. search_food: 새로운 음식/맛/상황/예산/시간 조건으로 메뉴를 찾을 때 ("매운 떡볶이 먹고 싶어", "만 원 이하 따뜻한 국물"). searchCondition.tags는 반드시 표준 태그 목록에서만 고르세요.
-11. chitchat: 인사, 감사, 음식 주문과 무관한 대화.
+[문장 전체 해석 및 분류 규칙]
+1. 복합 발화 동시 반영: 한 문장에 여러 요구가 함께 들어있으면(예: "2인분으로 바꾸고 곱빼기 추가해서 자동 묶음배송에 토스페이로 결제해줘") 해당 action을 선택하되 servings, optionIdsToAdd/Remove, extraMenuIdsToAdd/Remove, deliveryMethod, paymentMethod, customerNote 필드에 모두 누락 없이 채우세요.
+2. search_food: 새로운 음식/맛/상황/컨디션/예산/시간 조건이나 "더 싼 거", "더 빠른 거", "리뷰 좋은 거", "배달비 무료" 등 탐색 요청일 때 선택합니다.
+   - 주의: 문장에 새로운 음식(예: "국밥", "치킨", "피자")이나 컨디션/취향(예: "속 쓰린데", "안 매운 거")이 들어있다면 결제창이 열려 있었더라도 "옵션/배달/결제" 단어에 낚이지 말고 반드시 search_food로 새 음식을 찾아주세요.
+   - searchCondition.tags는 반드시 위 표준 음식 태그 목록에서만 고르고, 구체적 메뉴명/가게명/음식 단어는 searchCondition.keywords에 0~3개 넣으세요.
+   - 가격/시간/평점/배달비 정렬 pivot 요청이면 pivotSort("cheaper" | "faster" | "top_rated" | "low_fee")를 설정하세요.
+   - 사용자가 "치킨 2마리 토스페이로 바로 주문해줘"처럼 새 음식을 말하면서 동시에 즉시 주문/결제를 원하면 action은 search_food로 하고 autoOpenCheckout: true, paymentMethod/deliveryMethod를 함께 채우세요.
+3. pick_recommended: 추천 목록(recommendedList) 중 특정 번호(0부터 시작)나 매장/메뉴를 고를 때("2번으로 할게", "범어사골국밥으로 주문해줘").
+4. order_current: 현재 포커스된 메뉴를 주문/결제창으로 넘기려 할 때("이거 주문해줘", "이걸로 할게", "응 시켜줘").
+5. confirm_checkout: 결제 확인창(inCheckoutConfirm=true)에서 결제를 승인할 때("네 결제해줘", "그대로 결제", "2인분으로 바꾸고 토스페이로 결제해줘").
+6. update_checkout: 결제 확인창이나 현재 선택 메뉴에서 수량/옵션/사이드추가/배송방식/결제수단/요청사항 등을 수정하되 아직 최종 결제는 보류할 때("자동 묶음배송으로 바꾸고 공기밥 추가해줘", "토스페이로 바꿔줘", "문 앞에 놔달라고 적어줘").
+7. open_checkout_panel: 배송방식/결제수단/메뉴추가/수량옵션 선택창을 열어달라고 할 때(editPanel: "options" | "payment" | "delivery" | "extras").
+8. cancel_checkout: 결제/주문을 취소하거나 보류할 때("취소해줘", "잠깐만 그만").
+9. toggle_option / change_quantity: 단일 옵션 추가/제거 또는 수량 변경만 요청할 때(focusedMenu.options의 정확한 id 사용).
+10. switch_next: 현재 메뉴 말고 다음 후보를 보여달라고 할 때("이거 말고 다른 거", "다음 메뉴").
+11. ask_menu_info: 현재 메뉴의 배달시간, 가격, 배달비, 리뷰, 옵션 등을 질문할 때(replyText에 현재 상태 숫자로 정확히 답변).
+12. add_to_cart: 장바구니에 담아달라고 할 때.
+13. special_route: 가게 이벤트/쿠폰 할인("events"), 마감 특가("closing_sale"), 생활 심부름("errand"), B2B 단체/법인 식사("b2b"), 옆집 릴레이 쿠폰("relay_coupon"), 현재 가게 다른 메뉴 보기("store_menus")로 안내해야 할 때.
+14. chitchat: 인사, 감사 등 음식 주문과 무관한 대화.
+
+배송 방식(deliveryMethod) 허용값: "partner_direct" (동네 파트너 배송) | "auto_bundle" (자동 묶음배송) | "single_express" (한집 빠른배송)
+결제 수단(paymentMethod) 허용값: "kakaopay" | "tosspay" | "naverpay" | "card_oneclick" | "openbanking" | "alle_pay" | "local_currency" | "b2b_meal_point"
 
 반드시 아래 JSON 형식으로만 응답하세요:
 {
-  "action": "search_food" | "pick_recommended" | "order_current" | "toggle_option" | "change_quantity" | "add_to_cart" | "confirm_checkout" | "cancel_checkout" | "ask_menu_info" | "switch_next" | "chitchat",
+  "action": "search_food" | "pick_recommended" | "order_current" | "toggle_option" | "change_quantity" | "update_checkout" | "open_checkout_panel" | "add_to_cart" | "confirm_checkout" | "cancel_checkout" | "ask_menu_info" | "switch_next" | "special_route" | "chitchat",
   "pickedIndex": number | null,
   "optionIdsToAdd": string[],
   "optionIdsToRemove": string[],
+  "extraMenuIdsToAdd": string[],
+  "extraMenuIdsToRemove": string[],
   "servings": number | null,
-  "paymentMethod": "kakaopay" | "tosspay" | "naverpay" | "card" | "alle_pay" | "daeguro_pay" | "openbanking" | "corporate_meal" | null,
+  "deliveryMethod": "partner_direct" | "auto_bundle" | "single_express" | null,
+  "paymentMethod": "kakaopay" | "tosspay" | "naverpay" | "card_oneclick" | "openbanking" | "alle_pay" | "local_currency" | "b2b_meal_point" | null,
+  "editPanel": "options" | "payment" | "delivery" | "extras" | null,
   "customerNote": string | null,
+  "pivotSort": "cheaper" | "faster" | "top_rated" | "low_fee" | null,
+  "specialRoute": "events" | "closing_sale" | "errand" | "b2b" | "relay_coupon" | "store_menus" | null,
+  "autoOpenCheckout": boolean,
   "searchCondition": {
     "servings": number,
     "tags": string[],
     "excludeTags": string[],
+    "keywords": string[],
     "maxBudget": number | null,
     "maxMinutes": number | null
   },
-  "replyText": string (사용자의 말에 찰떡같이 공감하고 다음 행동을 자연스럽게 안내하는 1~2문장의 한국어 응답)
+  "replyText": string (사용자의 전체 문장을 이해했음이 드러나도록 공감하고 다음 행동을 안내하는 1~2문장의 자연스러운 한국어 응답)
 }`;
 
     const text = await generateGeminiText({ prompt, temperature: 0.2 });
@@ -536,16 +678,28 @@ ${historyText || '없음'}
     if (!parsed || !parsed.action || !parsed.replyText) {
       return null;
     }
-    if (parsed.searchCondition?.tags) {
-      parsed.searchCondition.tags = parsed.searchCondition.tags.filter((t) =>
-        (AVAILABLE_TAGS as readonly string[]).includes(t)
-      );
-    }
-    if (parsed.searchCondition?.excludeTags) {
-      parsed.searchCondition.excludeTags =
-        parsed.searchCondition.excludeTags.filter((t) =>
-          (AVAILABLE_TAGS as readonly string[]).includes(t)
+
+    parsed.paymentMethod = normalizePaymentMethod(parsed.paymentMethod);
+    parsed.deliveryMethod = normalizeDeliveryMethod(parsed.deliveryMethod);
+
+    if (parsed.searchCondition) {
+      if (Array.isArray(parsed.searchCondition.tags)) {
+        parsed.searchCondition.tags = parsed.searchCondition.tags.filter((t) =>
+          (ALL_FOOD_TAGS as readonly string[]).includes(t)
         );
+      }
+      if (Array.isArray(parsed.searchCondition.excludeTags)) {
+        parsed.searchCondition.excludeTags =
+          parsed.searchCondition.excludeTags.filter((t) =>
+            (ALL_FOOD_TAGS as readonly string[]).includes(t)
+          );
+      }
+      if (Array.isArray(parsed.searchCondition.keywords)) {
+        parsed.searchCondition.keywords = parsed.searchCondition.keywords
+          .filter((k): k is string => typeof k === 'string')
+          .map((k) => k.trim())
+          .filter((k) => k.length >= 2);
+      }
     }
     return parsed;
   } catch {
