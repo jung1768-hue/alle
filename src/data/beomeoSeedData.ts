@@ -1285,7 +1285,7 @@ export const BEOMEO_MENUS: MenuItem[] = [
     name: '기리(Giri) 매콤 치즈카츠 & 냉모밀 세트',
     description: '쭉 늘어나는 자연산 모짜렐라 치즈카츠에 개운한 살얼음 냉모밀을 곁들여 느끼함 없이 즐기는 인기 조합입니다.',
     servingSpec: '치즈카츠 4p + 살얼음 냉모밀 + 트러플소금',
-    tags: ['돈까스', '일식', '치즈', '바삭한', '시원한'],
+    tags: ['돈까스', '일식', '치즈', '바삭한', '시원한', '얼큰한'],
     pricePerPerson: 16500,
     options: [
       { id: 'opt-m84-1', name: '새우튀김 2마리 추가', priceDelta: 3500 },

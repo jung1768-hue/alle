@@ -219,6 +219,10 @@ const TAG_SYNONYMS: TagSynonymEntry[] = [
     tags: ['바삭한'],
   },
   {
+    patterns: ['시원한', '시원', '차가운', '냉면', '물냉면', '밀면', '냉모밀', '소바', '콩국수', '막국수', '빙수'],
+    tags: ['시원한'],
+  },
+  {
     patterns: ['국수', '면요리'],
     exactPatterns: ['면'],
     tags: ['면'],
@@ -371,6 +375,9 @@ export const DISH_CATEGORY_TAGS = new Set([
   '디저트',
   '한식',
   '편의점',
+  '만두',
+  '비빔밥',
+  '육회',
 ]);
 
 export const TRAIT_TAGS = new Set([
@@ -378,6 +385,8 @@ export const TRAIT_TAGS = new Set([
   '담백한',
   '순한맛',
   '바삭한',
+  '시원한',
+  '깔끔한',
   '국물',
   '달달한',
   '다이어트',
@@ -387,6 +396,19 @@ export const TRAIT_TAGS = new Set([
   '덮밥',
   '면',
   '찌개',
+]);
+
+const CORE_TASTE_TAGS = new Set([
+  '얼큰한',
+  '순한맛',
+  '담백한',
+  '달달한',
+  '바삭한',
+  '시원한',
+  '국물',
+  '다이어트',
+  '해장',
+  '깔끔한',
 ]);
 
 const STOPWORDS = new Set([
@@ -677,9 +699,67 @@ export function parseConditionInput(rawInput: string): ParsedCondition {
 }
 
 function getTagWeight(tag: string): number {
-  if (SPECIFIC_TAGS.has(tag)) return 8;
-  if (MEDIUM_TAGS.has(tag)) return 3;
+  if (SPECIFIC_TAGS.has(tag)) return 10;
+  if (CORE_TASTE_TAGS.has(tag)) return 7;
+  if (MEDIUM_TAGS.has(tag)) return 4;
   return 2;
+}
+
+function isPlaceholderMenuName(name: string): boolean {
+  const compact = name.trim().replace(/\s+/g, '');
+  return (
+    /^(한식|중식|일식|양식|분식|카페|디저트|기타|상점가|일회용|점심특선)(\d+)?$/.test(
+      compact
+    ) ||
+    compact.includes('미기재') ||
+    compact.includes('일회용수저') ||
+    compact.includes('상점가)') ||
+    /대표한상/.test(compact) ||
+    /^곱창·(구이|막창)류/.test(compact)
+  );
+}
+
+function hasPrimaryFlavorSignal(menu: MenuItem, tag: string): boolean {
+  const compact = `${menu.name} ${menu.description}`
+    .toLowerCase()
+    .replace(/\s+/g, '');
+  switch (tag) {
+    case '얼큰한':
+      return /(매운|매콤|얼큰|칼칼|화끈|불닭|불족|불막창|불쭈꾸미|불낙지|닭발|떡볶이|마라|짬뽕|고추장|고추짜장|사천|김치찌개|김치찜|순두부|제육|낙지|쭈꾸미|육개장|닭개장|매운탕|야끼우동|중화비빔밥|비빔냉면|비빔국수|비빔밀면|쫄면|양념치킨|매운찜갈비|숯불바베큐|닭똥집)/.test(
+        compact
+      );
+    case '달달한':
+      return /(달달|달콤|케이크|크로플|디저트|호떡|와플|라떼|초코|딸기|허니|스무디|마카롱|쿠키|빙수)/.test(
+        compact
+      );
+    case '바삭한':
+      return /(바삭|튀김|후라이드|돈까스|돈가스|카츠|탕수육|꿔바로우|군만두|빈대떡|크로플|와플|연근튀김|납작만두)/.test(
+        compact
+      );
+    case '국물':
+      return (
+        !compact.includes('탕수육') &&
+        /(국밥|해장국|곰탕|설렁탕|갈비탕|삼계탕|찌개|전골|짬뽕|칼국수|잔치국수|우동|라면|수제비|마라탕|매운탕|육개장|닭개장|청국장)/.test(
+          compact
+        )
+      );
+    case '시원한':
+      return /(시원|살얼음|냉면|밀면|냉모밀|소바|콩국수|막국수|빙수|아이스)/.test(
+        compact
+      );
+    case '담백한':
+    case '순한맛':
+    case '깔끔한':
+      return /(담백|순한|맑은|안매운|곰탕|설렁탕|갈비탕|삼계탕|보쌈|초밥|샐러드|포케|잔치국수|바지락칼국수|생선구이|청국장)/.test(
+        compact
+      );
+    case '해장':
+      return /(해장|국밥|곰탕|설렁탕|짬뽕|김치찌개|순두부|콩나물|북어|뼈해장|육개장|선지)/.test(
+        compact
+      );
+    default:
+      return false;
+  }
 }
 
 const CITY_TOKENS = ['서울', '경기', '인천', '부산', '대구', '대전', '광주'];
@@ -712,11 +792,11 @@ function resolveLocationMatch(
   });
 
   if (districtHit) {
-    return { isNearbyArea: true, locationBoost: 14 };
+    return { isNearbyArea: true, locationBoost: 5 };
   }
 
   if (city && (store.region === city || store.areaLabel.includes(city))) {
-    return { isNearbyArea: true, locationBoost: 7 };
+    return { isNearbyArea: true, locationBoost: 2 };
   }
 
   return { isNearbyArea: false, locationBoost: 0 };
@@ -753,12 +833,27 @@ export function evaluateRecommendations(
     const store = storeMap.get(menu.storeId);
     if (!store) continue;
 
-    if (menu.isSideMenu) {
+    if (menu.isSideMenu || isPlaceholderMenuName(menu.name)) {
+      const sideModifierTokens = new Set([
+        '매콤',
+        '매운',
+        '얼큰',
+        '국물',
+        '바삭',
+        '달달',
+        '시원',
+        '사이드',
+        '추가',
+        '미니',
+        '수제',
+        '시장표',
+      ]);
       const sideTokens = menu.name
         .split(/[\s·&/()]+/)
         .map((t) => t.trim().toLowerCase())
-        .filter((t) => t.length >= 2);
+        .filter((t) => t.length >= 2 && !sideModifierTokens.has(t));
       const explicitlyQueried =
+        !isPlaceholderMenuName(menu.name) &&
         rawLower.length >= 2 &&
         sideTokens.some((tok) => rawLower.includes(tok));
       if (!explicitlyQueried) {
@@ -834,6 +929,13 @@ export function evaluateRecommendations(
       return false;
     });
 
+    const requestedDishTags = condition.tags.filter((t) =>
+      DISH_CATEGORY_TAGS.has(t)
+    );
+    const requestedTasteTags = condition.tags.filter((t) =>
+      CORE_TASTE_TAGS.has(t)
+    );
+
     if (condition.tags.length > 0 && matchedTags.length === 0 && !keywordHit) {
       reasons.push(`요청 태그(${condition.tags.join(', ')}) 미일치`);
     } else if (
@@ -842,6 +944,30 @@ export function evaluateRecommendations(
       !keywordHit
     ) {
       reasons.push(`요청 키워드(${keywords.join(', ')}) 미일치`);
+    } else if (condition.tags.length > 0) {
+      if (
+        requestedTasteTags.length > 0 &&
+        !requestedTasteTags.some((t) => {
+          if (t === '얼큰한') {
+            return (
+              searchableTagSet.has('얼큰한') ||
+              hasPrimaryFlavorSignal(menu, '얼큰한')
+            );
+          }
+          return matchedTags.includes(t) || hasPrimaryFlavorSignal(menu, t);
+        })
+      ) {
+        reasons.push(
+          `요청 맛/특성(${requestedTasteTags.join(', ')}) 미일치`
+        );
+      }
+      if (
+        requestedDishTags.length > 0 &&
+        !requestedDishTags.some((t) => matchedTags.includes(t)) &&
+        !keywordHit
+      ) {
+        reasons.push(`요청 메뉴(${requestedDishTags.join(', ')}) 미일치`);
+      }
     }
 
     if (condition.unknownTokens.length > 0) {
@@ -882,9 +1008,26 @@ export function evaluateRecommendations(
         isSameStorePrice ? ' + 매장 동일가 검증' : ''
       }`;
 
-    // Weighted relevance score: specific dish tags + exact menu/store mentions + location + store quality
+    // Weighted relevance score: specific dish tags + primary flavor signal + exact menu/store mentions + location
     let score = matchedTags.reduce((sum, tag) => sum + getTagWeight(tag), 0);
     score += locationBoost;
+
+    let flavorBonus = 0;
+    for (const tasteTag of requestedTasteTags) {
+      if (hasPrimaryFlavorSignal(menu, tasteTag)) {
+        flavorBonus += 8;
+      }
+    }
+    score += Math.min(12, flavorBonus);
+
+    if (
+      requestedDishTags.length > 0 &&
+      requestedTasteTags.length > 0 &&
+      requestedDishTags.some((t) => matchedTags.includes(t)) &&
+      requestedTasteTags.some((t) => matchedTags.includes(t))
+    ) {
+      score += 6;
+    }
 
     // Bonus when menu name words appear directly in raw input (e.g., "마라탕", "케이크", "족발", "떡볶이")
     for (const token of menu.name.split(/[\s·&/()]+/)) {

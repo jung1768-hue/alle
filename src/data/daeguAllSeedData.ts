@@ -3262,7 +3262,7 @@ export const DAEGU_ALL_STORES: Store[] = [
   }
 ];
 
-export const DAEGU_ALL_MENUS: MenuItem[] = [
+const RAW_DAEGU_ALL_MENUS: MenuItem[] = [
   {
     id: 'dg-m201',
     storeId: 'dg-s101',
@@ -15140,6 +15140,196 @@ export const DAEGU_ALL_MENUS: MenuItem[] = [
     aiReason: '대구 남구 상권 실증 데이터 · 영천국밥 인기 메뉴 (9,000원)',
   }
 ];
+
+function normalizeDaeguMenus(menus: MenuItem[], stores: Store[]): MenuItem[] {
+  const storeById = new Map(stores.map((s) => [s.id, s]));
+
+  return menus.map((menu) => {
+    const store = storeById.get(menu.storeId);
+    const rawName = menu.name.trim();
+    const compactName = rawName.replace(/\s+/g, '');
+
+    const isPlaceholder =
+      /^(한식|중식|일식|양식|분식|카페|디저트|기타|상점가|일회용|점심특선)(\d+)?$/.test(
+        compactName
+      ) ||
+      compactName.includes('미기재') ||
+      compactName.includes('일회용수저') ||
+      compactName.includes('상점가)') ||
+      /대표한상/.test(compactName) ||
+      /^곱창·(구이|막창)류/.test(compactName);
+
+    const isSpicy =
+      /(매운|매콤|얼큰|칼칼|화끈|(?<!숯)불닭|불족|불막창|불쭈꾸미|불낙지|고추장|고추짜장|사천|짬뽕|마라|떡볶이|라볶이|닭발|김치찌개|김치찜|순두부|육개장|닭개장|매운탕|알탕|동태탕|아구찜|해물찜|낙지|오징어볶음|쭈꾸미|제육|닭볶음|닭도리|부대찌개|감자탕|뼈해장|중화비빔밥|야끼우동|비빔냉면|비빔국수|비빔밀면|쫄면|양념치킨|매운찜갈비|동인동.*갈비|땡초|청양)/.test(
+        compactName
+      );
+
+    const isNonSoupDish =
+      /(탕수육|비빔국수|비빔냉면|비빔밀면|비빔밥|짜장|자장|김밥|돈까스|돈가스|고등어구이|불고기|삼겹|갈비(?!탕)|볶음밥|잡채밥|촌두부)/.test(
+        compactName
+      );
+
+    const isSoup =
+      !isNonSoupDish &&
+      /(국밥|해장국|미역국|소고기국|선지국|시래기국|콩나물국|북어국|순대국|돼지국밥|잔치국수|칼국수|우동|짬뽕|라면|찌개|전골|매운탕|갈비탕|삼계탕|설렁탕|곰탕|추어탕|육개장|닭개장|감자탕|알탕|동태탕|어묵탕|수제비|물냉면|물밀면|마라탕|샤브|뚝배기|조개탕|복어탕|복지리|뼈해장|칼제비|청국장|닭곰탕|내장탕|도가니탕|소머리|수구레|국수(?!.*비빔))/.test(
+        compactName
+      );
+
+    const isCool =
+      /(냉면|밀면|냉모밀|소바|콩국수|막국수|빙수|아이스|아아|에이드|스무디)/.test(
+        compactName
+      );
+
+    const isSweet =
+      /(케이크|크로플|와플|호떡|마카롱|쿠키|디저트|빙수|스무디|라떼|초코|카라멜|달고나|허니)/.test(
+        compactName
+      );
+
+    const isCrispy =
+      /(치킨|후라이드|통닭|돈까스|돈가스|카츠|탕수육|꿔바로우|튀김|군만두|파전|빈대떡|크로플|와플|호떡)/.test(
+        compactName
+      );
+
+    const isClearMild =
+      /(곰탕|설렁탕|갈비탕|삼계탕|돼지국밥|한우국밥|잔치국수|바지락칼국수|생선구이|고등어구이|보쌈|돈까스|돈가스|짜장|자장|초밥|된장찌개|청국장|돼지갈비|소갈비|양념갈비|삼겹|불고기|백반|비빔밥|돌솥밥|간장찜닭)/.test(
+        compactName
+      );
+
+    const tags = new Set<string>();
+
+    // Cuisine / Category tags from dish first, store category as fallback
+    const isJapanese =
+      /(초밥|스시|돈까스|돈가스|카츠|우동|라멘|규동|사시미|모밀|소바|가츠동|일식)/.test(
+        compactName
+      ) && !/야끼우동/.test(compactName);
+    const isChinese =
+      /(짜장|자장|짬뽕|탕수육|마라|꿔바로우|유산슬|팔보채|중화|야끼우동|울면|잡채밥|중식)/.test(
+        compactName
+      );
+    const isChicken =
+      /(치킨|통닭|닭강정|찜닭|후라이드|양념치킨|순살|닭똥집)/.test(compactName);
+    const isSnack =
+      /(떡볶이|라볶이|김밥|라면|순대|튀김|어묵|만두|쫄면|분식)/.test(
+        compactName
+      );
+    const isCafe =
+      isSweet ||
+      /(커피|아메리카노|카페|라떼|차|티|에이드|스무디|빙수|빵|베이커리)/.test(
+        compactName
+      ) ||
+      (store?.categoryGroup ?? '').includes('카페');
+    const isWestern = /(피자|버거|햄버거|파스타|스파게티|샐러드|포케)/.test(
+      compactName
+    );
+
+    if (isJapanese) tags.add('일식');
+    if (isChinese) tags.add('중식');
+    if (isChicken) tags.add('치킨');
+    if (isSnack) tags.add('분식');
+    if (isCafe) tags.add('카페');
+    if (isWestern) tags.add('양식');
+
+    if (
+      !isJapanese &&
+      !isChinese &&
+      !isChicken &&
+      !isCafe &&
+      !isWestern
+    ) {
+      const grp = store?.categoryGroup ?? '';
+      if (grp.includes('중식') && !/(비빔밥|김치찌개|된장찌개)/.test(compactName)) {
+        tags.add('중식');
+      } else if (grp.includes('일식') && !/(육회|비빔밥)/.test(compactName)) {
+        tags.add('일식');
+      } else if (grp.includes('치킨')) {
+        tags.add('치킨');
+      } else {
+        tags.add('한식');
+      }
+    }
+
+    // Specific dish & ingredient tags
+    if (/(국밥|따로국밥|돼지국밥|한우국밥|소고기국밥|순대국)/.test(compactName)) {
+      tags.add('국밥');
+    }
+    if (/갈비탕/.test(compactName)) tags.add('갈비탕');
+    if (/찜갈비|갈비찜/.test(compactName)) tags.add('찜갈비');
+    if (/김치찌개/.test(compactName)) tags.add('김치찌개');
+    if (/순두부/.test(compactName)) tags.add('순두부');
+    if (/찌개/.test(compactName)) tags.add('찌개');
+    if (/제육/.test(compactName)) tags.add('제육');
+    if (/덮밥/.test(compactName)) tags.add('덮밥');
+    if (/비빔밥/.test(compactName)) tags.add('비빔밥');
+    if (/육회/.test(compactName)) tags.add('육회');
+    if (/짜장|자장/.test(compactName)) tags.add('짜장');
+    if (/짬뽕/.test(compactName)) tags.add('짬뽕');
+    if (/탕수육/.test(compactName)) tags.add('탕수육');
+    if (/마라/.test(compactName)) tags.add('마라');
+    if (/돈까스|돈가스|카츠/.test(compactName)) tags.add('돈까스');
+    if (/초밥|스시/.test(compactName)) tags.add('초밥');
+    if (/피자/.test(compactName)) tags.add('피자');
+    if (/버거/.test(compactName)) tags.add('버거');
+    if (/파스타|스파게티/.test(compactName)) tags.add('파스타');
+    if (/샐러드/.test(compactName)) tags.add('샐러드');
+    if (/떡볶이|라볶이/.test(compactName)) tags.add('떡볶이');
+    if (/김밥/.test(compactName)) tags.add('김밥');
+    if (/라면/.test(compactName)) tags.add('라면');
+    if (/만두/.test(compactName)) tags.add('만두');
+    if (/족발/.test(compactName)) tags.add('족발');
+    if (/보쌈/.test(compactName)) tags.add('보쌈');
+    if (/파전|빈대떡|부침개|김치전/.test(compactName)) tags.add('전');
+    if (/(국수|칼국수|우동|짬뽕|라면|냉면|밀면|모밀|소바|파스타|쫄면|짜장|자장)/.test(compactName)) {
+      tags.add('면');
+    }
+    if (/커피|아메리카노|라떼/.test(compactName)) tags.add('커피');
+    if (isCafe && isSweet) tags.add('디저트');
+    if (/케이크/.test(compactName)) tags.add('케이크');
+    if (/크로플/.test(compactName)) tags.add('크로플');
+    if (
+      /(갈비|삼겹|불고기|제육|고기|차돌|곱창|막창|닭|족발|보쌈|돈까스|돈가스|육회|소고기|돼지|한우)/.test(
+        compactName
+      )
+    ) {
+      tags.add('고기');
+    }
+    if (/(해물|오징어|낙지|쭈꾸미|새우|조개|바지락|생선|고등어|동태|알탕|매운탕|아구|복어|연어|광어)/.test(compactName)) {
+      tags.add('해물');
+    }
+    if (/(해장|국밥|곰탕|설렁탕|뼈해장|콩나물국|북어국|선지|육개장|김치찌개|순두부|짬뽕)/.test(compactName)) {
+      tags.add('해장');
+    }
+    if (
+      /(치킨|족발|보쌈|곱창|막창|닭발|떡볶이|야식|마라)/.test(compactName) ||
+      (store?.categoryGroup ?? '').includes('야식')
+    ) {
+      tags.add('야식');
+    }
+
+    // Flavor / trait tags (mutually consistent!)
+    if (isSpicy) tags.add('얼큰한');
+    if (isSoup) tags.add('국물');
+    if (isCool) tags.add('시원한');
+    if (isSweet) tags.add('달달한');
+    if (isCrispy) tags.add('바삭한');
+    if (!isSpicy && (isClearMild || !isSweet)) {
+      tags.add('담백한');
+    }
+    if (!isSpicy && isClearMild) {
+      tags.add('순한맛');
+    }
+
+    return {
+      ...menu,
+      tags: Array.from(tags),
+      isSideMenu: menu.isSideMenu || isPlaceholder,
+    };
+  });
+}
+
+export const DAEGU_ALL_MENUS: MenuItem[] = normalizeDaeguMenus(
+  RAW_DAEGU_ALL_MENUS,
+  DAEGU_ALL_STORES
+);
 
 export const DAEGU_ALL_REVIEWS: Review[] = [
   {

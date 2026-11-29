@@ -158,6 +158,31 @@ function extractJsonObject<T>(text: string | undefined): T | null {
   }
 }
 
+export function sanitizeAiKeywords(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((k): k is string => typeof k === 'string')
+    .map((k) => k.trim())
+    .filter((k) => {
+      if (k.length < 2) return false;
+      if (
+        /^(?:음식|메뉴|추천|점심|저녁|아침|식사|요리|배달|거|것|가게|식당|맛집)$/.test(
+          k
+        )
+      ) {
+        return false;
+      }
+      if (
+        /^(?:매콤한|매운|달달한|달콤한|담백한|바삭한|시원한|따뜻한|뜨끈한|얼큰한|깔끔한|순한|안\s*매운)(?:\s*(?:음식|메뉴|거|것|요리|식사))?$/.test(
+          k
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
+}
+
 export interface AiConditionResult {
   condition: ParsedCondition;
   conversationalReply?: string;
@@ -199,9 +224,9 @@ ${
 응답 JSON 스키마:
 {
   "servings": number (기본 1, 인원 언급 없으면 이전 조건 또는 1),
-  "tags": string[] (반드시 위 표준 태그 목록 중에서 의미상 가장 잘 맞는 태그 1~4개 선택. 예: "어제 회식해서 속 쓰린데 안 맵고 따뜻한 거" -> ["해장", "국물", "순한맛", "담백한"]),
+  "tags": string[] (반드시 위 표준 태그 목록 중에서 의미상 가장 잘 맞는 태그 1~4개 선택. 예: "어제 회식해서 속 쓰린데 안 맵고 따뜻한 거" -> ["해장", "국물", "순한맛", "담백한"]. 주의: 사용자가 "매콤한 음식", "달달한 거"처럼 맛만 말한 경우 불필요하게 "한식" 같은 특정 국가/카테고리 태그를 임의로 추가하지 말고 해당 맛 태그만 선택하세요.),
   "excludeTags": string[] (제외해야 할 표준 태그 목록. 예: "안 매운", "매운거 빼고" -> ["얼큰한"], 없으면 빈 배열),
-  "keywords": string[] (문장에 언급된 구체적 메뉴명/가게명/재료 키워드 0~3개. 예: ["사골국밥", "만두"], 없으면 빈 배열),
+  "keywords": string[] (문장에 언급된 구체적 메뉴명/가게명/재료 키워드 0~3개. 예: ["사골국밥", "만두"]. "매콤한 음식", "점심", "메뉴", "추천" 같은 일반 표현은 넣지 말고 없으면 빈 배열),
   "maxBudget": number | null (총액 예산 원 단위, 언급 없으면 null),
   "maxMinutes": number | null (도착 제한 시간 분 단위, 언급 없으면 null),
   "conversationalReply": string (사용자의 상황과 컨디션에 공감하며 메뉴를 제안하는 1~2문장의 자연스러운 한국어 안내)
@@ -233,12 +258,7 @@ ${
         )
       : ruleFallback.excludeTags ?? [];
 
-    const validKeywords = Array.isArray(data.keywords)
-      ? data.keywords
-          .filter((k): k is string => typeof k === 'string')
-          .map((k) => k.trim())
-          .filter((k) => k.length >= 2)
-      : [];
+    const validKeywords = sanitizeAiKeywords(data.keywords);
 
     const mergedExcludeTags = Array.from(
       new Set([...(ruleFallback.excludeTags ?? []), ...validExcludeTags])
@@ -627,7 +647,7 @@ ${historyText || '없음'}
 1. 복합 발화 동시 반영: 한 문장에 여러 요구가 함께 들어있으면(예: "2인분으로 바꾸고 곱빼기 추가해서 자동 묶음배송에 토스페이로 결제해줘") 해당 action을 선택하되 servings, optionIdsToAdd/Remove, extraMenuIdsToAdd/Remove, deliveryMethod, paymentMethod, customerNote 필드에 모두 누락 없이 채우세요.
 2. search_food: 새로운 음식/맛/상황/컨디션/예산/시간 조건이나 "더 싼 거", "더 빠른 거", "리뷰 좋은 거", "배달비 무료" 등 탐색 요청일 때 선택합니다.
    - 주의: 문장에 새로운 음식(예: "국밥", "치킨", "피자")이나 컨디션/취향(예: "속 쓰린데", "안 매운 거")이 들어있다면 결제창이 열려 있었더라도 "옵션/배달/결제" 단어에 낚이지 말고 반드시 search_food로 새 음식을 찾아주세요.
-   - searchCondition.tags는 반드시 위 표준 음식 태그 목록에서만 고르고, 구체적 메뉴명/가게명/음식 단어는 searchCondition.keywords에 0~3개 넣으세요.
+   - searchCondition.tags는 반드시 위 표준 음식 태그 목록에서만 고르고, 구체적 메뉴명/가게명/재료 단어만 searchCondition.keywords에 0~3개 넣으세요("매콤한 음식", "점심", "메뉴", "추천" 같은 일반 표현은 넣지 마세요). 사용자가 "매콤한 음식", "달달한 거"처럼 맛만 말한 경우 불필요하게 "한식" 같은 특정 국가/카테고리 태그를 임의로 추가하지 말고 해당 맛 태그만 선택하세요.
    - 가격/시간/평점/배달비 정렬 pivot 요청이면 pivotSort("cheaper" | "faster" | "top_rated" | "low_fee")를 설정하세요.
    - 사용자가 "치킨 2마리 토스페이로 바로 주문해줘"처럼 새 음식을 말하면서 동시에 즉시 주문/결제를 원하면 action은 search_food로 하고 autoOpenCheckout: true, paymentMethod/deliveryMethod를 함께 채우세요.
 3. pick_recommended: 추천 목록(recommendedList) 중 특정 번호(0부터 시작)나 매장/메뉴를 고를 때("2번으로 할게", "범어사골국밥으로 주문해줘").
@@ -695,10 +715,9 @@ ${historyText || '없음'}
           );
       }
       if (Array.isArray(parsed.searchCondition.keywords)) {
-        parsed.searchCondition.keywords = parsed.searchCondition.keywords
-          .filter((k): k is string => typeof k === 'string')
-          .map((k) => k.trim())
-          .filter((k) => k.length >= 2);
+        parsed.searchCondition.keywords = sanitizeAiKeywords(
+          parsed.searchCondition.keywords
+        );
       }
     }
     return parsed;

@@ -135,13 +135,14 @@ export function loadDemoState(): {
       const seedMenu = menuSeedById.get(menu.id);
       return {
         ...menu,
+        tags: seedMenu ? [...seedMenu.tags] : menu.tags,
         image:
           resolveBundledImage(menu.image) ||
           seedMenu?.image ||
           storeSeedById.get(menu.storeId)?.image ||
           menu.image,
         aiReason: menu.aiReason ?? seedMenu?.aiReason,
-        isSideMenu: menu.isSideMenu ?? seedMenu?.isSideMenu,
+        isSideMenu: seedMenu ? seedMenu.isSideMenu : menu.isSideMenu,
       };
     });
 
