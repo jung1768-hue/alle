@@ -14,6 +14,7 @@ import { EvidencePhoto, MenuItem, Review, ReviewReply, Store } from '../types/al
 import { buildRuleReviewSummary } from '../utils/gemini';
 import { readCompressedEvidencePhotos } from '../utils/imageUpload';
 import { formatWon, getEffectiveMenuPrice } from '../utils/parser';
+import { formatStorePackagingSummary } from '../utils/pricing';
 import { FoodImage } from './FoodImage';
 
 const QUICK_REVIEW_TAGS = [
@@ -140,6 +141,9 @@ export function MenuDetailReviewModal({
                 )}
                 <span className="px-2 py-0.5 rounded-full bg-[#F7F8F5] border border-[#E8ECE4] text-[#555E52] text-[11px] font-bold">
                   최소주문 없음 · 1개도 배달
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-[#F7F8F5] border border-[#E8ECE4] text-[#3D5720] text-[11px] font-bold">
+                  {formatStorePackagingSummary(store)}
                 </span>
                 <span className="inline-flex items-center gap-1 text-[#687064]">
                   <Clock className="w-3.5 h-3.5 text-[#4E6E2A]" />약{' '}

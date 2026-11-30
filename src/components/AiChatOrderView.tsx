@@ -58,6 +58,7 @@ import {
 } from '../utils/parser';
 import {
   calculateStoreDeliveryFee,
+  calculateStorePackagingFee,
   DELIVERY_METHOD_OPTIONS,
   estimateCompetitorSavings,
   getAvailableCouponsForStore,
@@ -1259,7 +1260,10 @@ export function AiChatOrderView({
       deliveryMethod
     );
     const deliveryFee = deliveryFeeCalc.finalDeliveryFee;
-    const preCouponTotal = menuSubtotal + optionsSubtotal + deliveryFee;
+    const packagingFeeCalc = calculateStorePackagingFee(store, menuSubtotal);
+    const packagingFee = packagingFeeCalc.finalPackagingFee;
+    const preCouponTotal =
+      menuSubtotal + optionsSubtotal + deliveryFee + packagingFee;
     const storeCouponPool = getAvailableCouponsForStore(
       MOCK_COUPONS,
       storeCoupons,
@@ -1273,7 +1277,7 @@ export function AiChatOrderView({
     });
     const couponDiscount =
       bestCoupon.code !== 'NONE'
-        ? Math.min(bestCoupon.discountAmount, preCouponTotal)
+        ? Math.min(bestCoupon.discountAmount, menuSubtotal)
         : 0;
     const finalTotal = Math.max(0, preCouponTotal - couponDiscount);
     const savings = estimateCompetitorSavings({
@@ -1281,6 +1285,7 @@ export function AiChatOrderView({
       originalMenuSubtotal,
       deliveryFee,
       originalDeliveryFee: deliveryFeeCalc.baseFee,
+      packagingFee,
       couponDiscount,
       isSameStorePrice: allSameStore,
     });
@@ -1307,6 +1312,8 @@ export function AiChatOrderView({
       deliveryMethod,
       deliveryFee,
       deliveryFeeCalc,
+      packagingFee,
+      packagingFeeCalc,
       preCouponTotal,
       bestCoupon,
       couponDiscount,
@@ -2567,7 +2574,11 @@ export function AiChatOrderView({
               sender: 'bot',
               text: aiTurn.replyText,
               spokenText: topMatches[0]
-                ? `${aiTurn.replyText} ${topMatches[0].store.name} ${topMatches[0].menu.name}, 배달비 포함 ${formatWon(topMatches[0].estimatedTotal)}입니다. 이 메뉴로 주문할까요?`
+                ? `${aiTurn.replyText} ${topMatches[0].store.name} ${topMatches[0].menu.name}, ${
+                    (topMatches[0].packagingFee ?? 0) > 0
+                      ? '배달·포장비 포함'
+                      : '배달비 포함'
+                  } ${formatWon(topMatches[0].estimatedTotal)}입니다. 이 메뉴로 주문할까요?`
                 : aiTurn.replyText,
               parsed: nextCond,
               matchedMenuIds: topIds,
@@ -2670,7 +2681,11 @@ export function AiChatOrderView({
         }));
       }
       const pivotSpoken = topPicks[0]
-        ? `${activeLocation?.areaName ?? '내 주변'}에서 ${pivotLabel} 곳 1순위는 ${topPicks[0].store.name}의 ${topPicks[0].menu.name}, 배달비 포함 ${formatWon(topPicks[0].estimatedTotal)}, 약 ${topPicks[0].effectiveMinutes}분입니다. 이 메뉴로 주문할까요, 다른 후보도 들어보실래요?`
+        ? `${activeLocation?.areaName ?? '내 주변'}에서 ${pivotLabel} 곳 1순위는 ${topPicks[0].store.name}의 ${topPicks[0].menu.name}, ${
+            (topPicks[0].packagingFee ?? 0) > 0
+              ? '배달·포장비 포함'
+              : '배달비 포함'
+          } ${formatWon(topPicks[0].estimatedTotal)}, 약 ${topPicks[0].effectiveMinutes}분입니다. 이 메뉴로 주문할까요, 다른 후보도 들어보실래요?`
         : '현재 배달 가능한 매장 중에서 다시 조건을 맞춰 찾아볼까요?';
 
       setMessages((prev) => [
@@ -3202,7 +3217,9 @@ export function AiChatOrderView({
       if (freshPicks.length > 0) {
         const pick = freshPicks[0];
         const freshIds = freshPicks.map((p) => p.menu.id);
-        const replyText = `그럼 다른 메뉴로 ${pick.store.name}의 ${pick.menu.name} 추천드릴게요. 배달비 포함 ${formatWon(pick.estimatedTotal)}, 약 ${pick.effectiveMinutes}분 도착입니다. 이건 어떠세요?`;
+        const replyText = `그럼 다른 메뉴로 ${pick.store.name}의 ${pick.menu.name} 추천드릴게요. ${
+          (pick.packagingFee ?? 0) > 0 ? '배달·포장비 포함' : '배달비 포함'
+        } ${formatWon(pick.estimatedTotal)}, 약 ${pick.effectiveMinutes}분 도착입니다. 이건 어떠세요?`;
         setStagedServings((prev) => ({
           ...prev,
           [pick.menu.id]: Math.min(
@@ -3641,13 +3658,17 @@ export function AiChatOrderView({
     } else if (aiConversationalReply) {
       botText = aiConversationalReply;
       const top = topMatches[0];
-      spokenText = `${aiConversationalReply} ${top.store.name} ${top.menu.name}, 배달비 포함 ${formatWon(top.estimatedTotal)}입니다. 이 메뉴로 주문할까요?`;
+      const feeLabel =
+        (top.packagingFee ?? 0) > 0 ? '배달·포장비 포함' : '배달비 포함';
+      spokenText = `${aiConversationalReply} ${top.store.name} ${top.menu.name}, ${feeLabel} ${formatWon(top.estimatedTotal)}입니다. 이 메뉴로 주문할까요?`;
     } else {
       const tagPart =
         merged.tags.length > 0 ? ` (${merged.tags.slice(0, 3).join('·')})` : '';
       botText = `${tagPart ? `${tagPart.trim()} ` : ''}조건에 맞는 ${activeLocation?.areaName ?? '내 주변'} 배달 가능 추천 메뉴 ${topMatches.length}곳을 찾았어요. 1순위 메뉴는 아래에서 바로 담거나 결제하실 수 있어요.`;
       const top = topMatches[0];
-      spokenText = `${top.store.name}의 ${top.menu.name} 외 ${Math.max(0, topMatches.length - 1)}곳을 찾았어요. 1순위는 배달비 포함 ${formatWon(top.estimatedTotal)}, 약 ${top.effectiveMinutes}분 도착입니다. 이 메뉴로 주문할까요, 다른 메뉴도 들어보실래요?`;
+      const feeLabel =
+        (top.packagingFee ?? 0) > 0 ? '배달·포장비 포함' : '배달비 포함';
+      spokenText = `${top.store.name}의 ${top.menu.name} 외 ${Math.max(0, topMatches.length - 1)}곳을 찾았어요. 1순위는 ${feeLabel} ${formatWon(top.estimatedTotal)}, 약 ${top.effectiveMinutes}분 도착입니다. 이 메뉴로 주문할까요, 다른 메뉴도 들어보실래요?`;
     }
 
     const autoStaged =
@@ -3667,13 +3688,15 @@ export function AiChatOrderView({
     ) {
       if (topMatches.length > 1) {
         const second = topMatches[1];
+        const secondFeeLabel =
+          (second.packagingFee ?? 0) > 0 ? '배달·포장비 포함' : '배달비 포함';
         finalStaged = second.menu;
         finalMatchedIds = [
           second.menu.id,
           ...topMatches.filter((m) => m.menu.id !== second.menu.id).map((m) => m.menu.id),
         ];
-        botText = `조금 다른 후보로 ${second.store.name}의 ${second.menu.name}을 보여드릴게요. 배달비 포함 ${formatWon(second.estimatedTotal)}, 약 ${second.effectiveMinutes}분 도착입니다.`;
-        spokenText = `${second.store.name}의 ${second.menu.name}은 어떠세요? 배달비 포함 ${formatWon(second.estimatedTotal)}입니다. 이 메뉴로 주문할까요?`;
+        botText = `조금 다른 후보로 ${second.store.name}의 ${second.menu.name}을 보여드릴게요. ${secondFeeLabel} ${formatWon(second.estimatedTotal)}, 약 ${second.effectiveMinutes}분 도착입니다.`;
+        spokenText = `${second.store.name}의 ${second.menu.name}은 어떠세요? ${secondFeeLabel} ${formatWon(second.estimatedTotal)}입니다. 이 메뉴로 주문할까요?`;
       } else {
         botText = `말씀하신 "${trimmed}" 내용을 반영해 ${topMatches[0].store.name} ${topMatches[0].menu.name}을 준비해 두었어요. 바로 주문하거나 원하시는 다른 음식 종류를 말씀해 주세요.`;
         spokenText = `${topMatches[0].store.name} ${topMatches[0].menu.name}으로 바로 주문해 드릴까요, 아니면 다른 음식을 찾아드릴까요?`;
@@ -4485,12 +4508,23 @@ export function AiChatOrderView({
                                 ? '배달비 무료'
                                 : `배달비 +${formatWon(summary.deliveryFee)}`}
                             </span>
+                            <span>
+                              ·{' '}
+                              {summary.packagingFee === 0
+                                ? '포장비 무료'
+                                : `포장 실비 +${formatWon(summary.packagingFee)}`}
+                            </span>
                             {summary.couponDiscount > 0 && (
                               <span className="px-2 py-0.5 rounded-md bg-[#EAF1E2] text-[#3D5720] text-xs font-bold">
                                 쿠폰 -{formatWon(summary.couponDiscount)}
                               </span>
                             )}
                           </div>
+                          {summary.packagingFeeCalc.freePackagingLabel && (
+                            <p className="text-xs font-semibold text-[#4E6E2A]">
+                              💡 {summary.packagingFeeCalc.freePackagingLabel}
+                            </p>
+                          )}
 
                           {/* Line 3: Payment + Options + Note */}
                           <div className="text-sm sm:text-[15px] text-[#687064] break-keep leading-snug">
@@ -5074,8 +5108,13 @@ export function AiChatOrderView({
               Math.max(1, spotMenu.stock)
             );
             const effectivePrice = getEffectiveMenuPrice(spotMenu);
+            const spotMenuSubtotal = effectivePrice * spotServings;
+            const spotPackagingFee = calculateStorePackagingFee(
+              spotStore,
+              spotMenuSubtotal
+            ).finalPackagingFee;
             const totalWithFee =
-              effectivePrice * spotServings + spotStore.deliveryFee;
+              spotMenuSubtotal + spotStore.deliveryFee + spotPackagingFee;
             const effectiveMin =
               spotMenu.estimatedMinutes + (spotStore.extraPrepMinutes ?? 0);
             const isSameStore = spotMenu.storePrice === spotMenu.pricePerPerson;
@@ -5259,6 +5298,10 @@ export function AiChatOrderView({
                             {spotStore.deliveryFee === 0
                               ? '무료'
                               : formatWon(spotStore.deliveryFee)}
+                            {' · '}
+                            {spotPackagingFee === 0
+                              ? '포장비 무료'
+                              : `포장 실비 ${formatWon(spotPackagingFee)}`}
                           </div>
                           <div className="text-base font-bold text-[#3D5720] tabular-nums mt-0.5">
                             {spotServings}인분 합계 {formatWon(totalWithFee)}

@@ -33,6 +33,7 @@ import { BARO_PARTNER_GEAR_SRC } from './AlleBrand';
 import { formatWon, getEffectiveMenuPrice } from '../utils/parser';
 import {
   calculateStoreDeliveryFee,
+  calculateStorePackagingFee,
   DELIVERY_METHOD_OPTIONS,
   estimateCompetitorSavings,
   getAvailableCouponsForStore,
@@ -375,6 +376,11 @@ export function OrderConfirmationView({
   );
   const deliveryFee = deliveryFeeCalc.finalDeliveryFee;
   const deliveryMeta = getDeliveryMethodMeta(deliveryMethod);
+  const packagingFeeCalc = useMemo(
+    () => calculateStorePackagingFee(store, menuSubtotal),
+    [store, menuSubtotal]
+  );
+  const packagingFee = packagingFeeCalc.finalPackagingFee;
 
   const selectedCoupon =
     availableCoupons.find((c) => c.code === couponCode) ?? availableCoupons[0];
@@ -392,7 +398,11 @@ export function OrderConfirmationView({
     : 0;
 
   const totalAmount =
-    menuSubtotal + optionsSubtotal + deliveryFee - effectiveCouponDiscount;
+    menuSubtotal +
+    optionsSubtotal +
+    deliveryFee +
+    packagingFee -
+    effectiveCouponDiscount;
 
   const insufficientAllePay =
     paymentMethod === 'alle_pay' && walletBalance < totalAmount;
@@ -404,6 +414,7 @@ export function OrderConfirmationView({
     originalMenuSubtotal,
     deliveryFee,
     originalDeliveryFee: deliveryFeeCalc.baseFee,
+    packagingFee,
     couponDiscount: effectiveCouponDiscount,
     isSameStorePrice: allSameStorePrice,
   });
@@ -1195,6 +1206,21 @@ export function OrderConfirmationView({
                 +{formatWon(optionsSubtotal)}
               </dd>
             </div>
+          )}
+          <div className="flex justify-between text-[#555E52]">
+            <dt>
+              포장 용기비 (실비 · 수수료 0%
+              {packagingFeeCalc.waivedByThreshold ? ' · 일정 금액 이상 무료' : ''}
+              )
+            </dt>
+            <dd className="font-mono tabular-nums">
+              {packagingFee === 0 ? '무료 (0원)' : `+${formatWon(packagingFee)}`}
+            </dd>
+          </div>
+          {packagingFeeCalc.freePackagingLabel && (
+            <p className="text-xs font-semibold text-[#4E6E2A] bg-[#F7F8F5] px-3 py-1.5 rounded-lg">
+              💡 {packagingFeeCalc.freePackagingLabel}
+            </p>
           )}
           <div className="flex justify-between text-[#555E52]">
             <dt>

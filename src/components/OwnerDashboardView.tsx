@@ -15,6 +15,7 @@ import {
   MessageSquare,
   Mic,
   MicOff,
+  Package,
   PackageCheck,
   Pencil,
   PlusCircle,
@@ -51,7 +52,11 @@ import {
 } from '../types/alle';
 import { readCompressedEvidencePhotos } from '../utils/imageUpload';
 import { formatWon } from '../utils/parser';
-import { getDeliveryMethodMeta } from '../utils/pricing';
+import {
+  formatStorePackagingSummary,
+  getDeliveryMethodMeta,
+  MAX_PACKAGING_FEE,
+} from '../utils/pricing';
 import {
   checkServerGeminiAvailable,
   ExtractedMenuCandidate,
@@ -106,6 +111,11 @@ interface OwnerDashboardViewProps {
     deliveryFee: number,
     deliveryFeeTiers: DeliveryFeeTier[]
   ) => void;
+  onUpdateStorePackagingPolicy?: (
+    storeId: string,
+    packagingFee: number,
+    freePackagingMinSubtotal?: number
+  ) => void;
   onAddStorePromotion?: (
     promo: Omit<StorePromotion, 'id' | 'createdAt'>
   ) => void;
@@ -157,6 +167,7 @@ export function OwnerDashboardView({
   storePromotions = [],
   storeCoupons = [],
   onUpdateStoreDeliveryPolicy,
+  onUpdateStorePackagingPolicy,
   onAddStorePromotion,
   onToggleStorePromotion,
   onDeleteStorePromotion,
@@ -196,6 +207,15 @@ export function OwnerDashboardView({
   const [deliverySavedNotice, setDeliverySavedNotice] = useState<string | null>(
     null
   );
+  const [draftPackagingFee, setDraftPackagingFee] = useState<number>(
+    selectedPromoStore?.packagingFee ?? 0
+  );
+  const [draftFreePackagingMin, setDraftFreePackagingMin] = useState<number>(
+    selectedPromoStore?.freePackagingMinSubtotal ?? 0
+  );
+  const [packagingSavedNotice, setPackagingSavedNotice] = useState<
+    string | null
+  >(null);
 
   useEffect(() => {
     if (!selectedPromoStore) return;
@@ -204,6 +224,10 @@ export function OwnerDashboardView({
       selectedPromoStore.deliveryFeeTiers
         ? selectedPromoStore.deliveryFeeTiers.map((t) => ({ ...t }))
         : []
+    );
+    setDraftPackagingFee(selectedPromoStore.packagingFee ?? 0);
+    setDraftFreePackagingMin(
+      selectedPromoStore.freePackagingMinSubtotal ?? 0
     );
   }, [selectedPromoStore?.id]);
 
@@ -1582,7 +1606,7 @@ export function OwnerDashboardView({
                 </span>
               </div>
               <h2 className="text-base sm:text-lg font-bold text-[#1A1D1A]">
-                가게 홍보 이벤트 · 쿠폰 · 상생 배달비 설정
+                가게 홍보 이벤트 · 쿠폰 · 상생 배달비 · 포장 실비 설정
               </h2>
             </div>
             <select
@@ -1620,7 +1644,7 @@ export function OwnerDashboardView({
                   기본 배달비 (1개 주문 시 구매자 부담)
                 </div>
                 <div className="text-[11px] text-[#687064]">
-                  착한가격(매장 동일가) 원칙으로 숨겨진 수수료 없이 배달비만 투명하게 안내됩니다.
+                  착한가격(매장 동일가) 원칙으로 숨겨진 수수료 없이 배달비·포장 실비만 투명하게 안내됩니다.
                 </div>
               </div>
               <div className="inline-flex items-center gap-2">
@@ -1782,6 +1806,163 @@ export function OwnerDashboardView({
                 </p>
               )}
             </div>
+          </section>
+
+          {/* Card 1-2: Packaging Container Fee (Direction ①: Separate Cost + Cap + Threshold Waiver) */}
+          <section className="os-card rounded-3xl p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-[#1A1D1A] flex items-center gap-2">
+                  <Package className="w-4 h-4 text-[#4E6E2A]" />
+                  <span>
+                    포장 용기 실비 설정 (매장 동일가 유지 · 최대{' '}
+                    {formatWon(MAX_PACKAGING_FEE)} 상한)
+                  </span>
+                </h3>
+                <p className="text-xs text-[#687064]">
+                  음식 가격은 매장 동일가로 유지하고 실제 포장 용기 원가만 주문 건당 실비로 분리 청구합니다. (중개수수료 0% · 100% 점주 정산)
+                </p>
+              </div>
+              {draftPackagingFee === 0 && (
+                <span className="px-2.5 py-1 rounded-full bg-[#EAF1E2] border border-[#D4E1C5] text-[#3D5720] text-[11px] font-bold">
+                  포장비 무료 배지 노출
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="p-4 rounded-2xl bg-[#F7F8F5] border border-[#E8ECE4] flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-bold text-[#1A1D1A]">
+                    건당 포장 용기비 (최대 {formatWon(MAX_PACKAGING_FEE)})
+                  </div>
+                  <div className="text-[11px] text-[#687064]">
+                    100원 단위로 실제 용기 원가만 투명하게 설정
+                  </div>
+                </div>
+                <div className="inline-flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="포장 용기비 100원 감소"
+                    onClick={() =>
+                      setDraftPackagingFee((f) => Math.max(0, f - 100))
+                    }
+                    className="w-9 h-9 rounded-xl bg-white border border-[#E8ECE4] font-bold cursor-pointer"
+                  >
+                    -
+                  </button>
+                  <span className="min-w-[76px] text-center font-mono font-extrabold text-sm text-[#4E6E2A] tabular-nums">
+                    {draftPackagingFee === 0 ? '무료 (0원)' : formatWon(draftPackagingFee)}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="포장 용기비 100원 증가"
+                    onClick={() =>
+                      setDraftPackagingFee((f) =>
+                        Math.min(MAX_PACKAGING_FEE, f + 100)
+                      )
+                    }
+                    className="w-9 h-9 rounded-xl bg-white border border-[#E8ECE4] font-bold cursor-pointer"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-[#F7F8F5] border border-[#E8ECE4] flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-bold text-[#1A1D1A]">
+                    일정 금액 이상 주문 시 포장비 무료
+                  </div>
+                  <div className="text-[11px] text-[#687064]">
+                    0원 입력 시 주문 금액과 무관하게 건당 실비 적용
+                  </div>
+                </div>
+                <div className="inline-flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={0}
+                    step={1000}
+                    aria-label="포장비 무료 기준 금액"
+                    value={draftFreePackagingMin}
+                    onChange={(e) =>
+                      setDraftFreePackagingMin(
+                        Math.max(0, parseInt(e.target.value, 10) || 0)
+                      )
+                    }
+                    className="w-28 min-h-[36px] px-2.5 bg-white border border-[#E8ECE4] rounded-xl font-mono font-bold text-sm text-right"
+                  />
+                  <span className="text-xs font-semibold text-[#555E52]">
+                    원 이상 무료
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-bold text-[#687064]">빠른 프리셋:</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftPackagingFee(0);
+                  setDraftFreePackagingMin(0);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-white border border-[#E8ECE4] hover:border-[#82B440] font-semibold cursor-pointer"
+              >
+                전액 무료 (0원 · 무료 배지)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftPackagingFee(500);
+                  setDraftFreePackagingMin(15000);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-[#EAF1E2] border border-[#82B440] text-[#3D5720] font-bold cursor-pointer"
+              >
+                소량만 실비 (500원 · 1.5만↑ 무료)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftPackagingFee(1000);
+                  setDraftFreePackagingMin(20000);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-white border border-[#E8ECE4] hover:border-[#82B440] font-semibold cursor-pointer"
+              >
+                국물·보온용기 (1,000원 · 2만↑ 무료)
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <p className="text-xs font-semibold text-[#4E6E2A]">
+                적용 미리보기:{' '}
+                {formatStorePackagingSummary({
+                  packagingFee: draftPackagingFee,
+                  freePackagingMinSubtotal:
+                    draftFreePackagingMin > 0 ? draftFreePackagingMin : undefined,
+                })}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateStorePackagingPolicy?.(
+                    selectedPromoStore.id,
+                    draftPackagingFee,
+                    draftFreePackagingMin > 0 ? draftFreePackagingMin : undefined
+                  );
+                  setPackagingSavedNotice('포장 용기 실비 정책이 저장되었습니다.');
+                  window.setTimeout(() => setPackagingSavedNotice(null), 2500);
+                }}
+                className="min-h-[40px] px-5 py-2 rounded-xl bg-[#4E6E2A] hover:bg-[#3F5A21] text-white text-xs sm:text-sm font-bold cursor-pointer"
+              >
+                포장 실비 정책 저장
+              </button>
+            </div>
+            {packagingSavedNotice && (
+              <p className="text-xs font-bold text-[#4E6E2A]">
+                ✓ {packagingSavedNotice}
+              </p>
+            )}
           </section>
 
           {/* Card 2: Store Event / Promotion Banner */}
@@ -2957,7 +3138,8 @@ export function OwnerDashboardView({
                         store.deliveryFeeTiers.length > 0
                           ? `· 상생 구간 ${store.deliveryFeeTiers.length}개`
                           : ''}{' '}
-                        · 조리대기 {activeKitchenCount}건
+                        · {formatStorePackagingSummary(store)} · 조리대기{' '}
+                        {activeKitchenCount}건
                       </p>
                     </div>
                     <button

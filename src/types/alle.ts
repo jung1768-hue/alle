@@ -77,6 +77,8 @@ export interface Store {
   isOpen: boolean;
   deliveryFee: number;
   deliveryFeeTiers?: DeliveryFeeTier[];
+  packagingFee?: number;
+  freePackagingMinSubtotal?: number;
   rating?: number;
   reviewCount?: number;
   basePrepMinutes: number;
@@ -259,6 +261,7 @@ export interface Order {
   menuSubtotal: number;
   optionsSubtotal: number;
   deliveryFee: number;
+  packagingFee?: number;
   deliveryMethod?: DeliveryMethod;
   sharedDeliveryApplied?: boolean;
   reservationSlot?: string | null;
@@ -346,6 +349,7 @@ export interface RecommendationMatch {
   servings: number;
   menuSubtotal: number;
   deliveryFee: number;
+  packagingFee?: number;
   estimatedTotal: number;
   effectiveMinutes: number;
   matchedTags: string[];

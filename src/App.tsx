@@ -83,12 +83,14 @@ import {
 import {
   B2B_SERVICE_FEE_RATE,
   calculateStoreDeliveryFee,
+  calculateStorePackagingFee,
   estimateCompetitorSavings,
   getAvailableCouponsForStore,
   getDeliveryMethodMeta,
   getLocalCurrencyLabel,
   isCouponEligible,
   MATCHING_FEE_PER_CASE,
+  MAX_PACKAGING_FEE,
 } from './utils/pricing';
 import { PlatformCategoryId } from './utils/categories';
 import { checkServerGeminiAvailable } from './utils/gemini';
@@ -593,11 +595,21 @@ export default function App() {
           targetMenu.storePrice !== null &&
           targetMenu.comparisonDate !== null &&
           targetMenu.storePrice === targetMenu.pricePerPerson;
+        const deliveryFee = calculateStoreDeliveryFee(
+          targetStore,
+          menuSubtotal,
+          'partner_direct'
+        ).finalDeliveryFee;
+        const packagingFee = calculateStorePackagingFee(
+          targetStore,
+          menuSubtotal
+        ).finalPackagingFee;
         const savings = estimateCompetitorSavings({
           menuSubtotal,
           originalMenuSubtotal: targetMenu.pricePerPerson * servings,
-          deliveryFee: targetStore.deliveryFee,
+          deliveryFee,
           originalDeliveryFee: targetStore.deliveryFee,
+          packagingFee,
           couponDiscount: 0,
           isSameStorePrice,
         });
@@ -609,8 +621,9 @@ export default function App() {
               store: targetStore,
               servings,
               menuSubtotal,
-              deliveryFee: targetStore.deliveryFee,
-              estimatedTotal: menuSubtotal + targetStore.deliveryFee,
+              deliveryFee,
+              packagingFee,
+              estimatedTotal: menuSubtotal + deliveryFee + packagingFee,
               effectiveMinutes,
               matchedTags: targetMenu.tags.slice(0, 3),
               isSameStorePrice,
@@ -1476,6 +1489,10 @@ export default function App() {
       menuSubtotal,
       deliveryMethod
     ).finalDeliveryFee;
+    const effectivePackagingFee = calculateStorePackagingFee(
+      targetStore,
+      menuSubtotal
+    ).finalPackagingFee;
     const chosenPayMethod = payload.paymentMethod ?? 'kakaopay';
 
     let resolvedCouponCode: string | null =
@@ -1513,7 +1530,11 @@ export default function App() {
 
     const cappedCoupon = resolvedCouponDiscount;
     const totalAmount =
-      menuSubtotal + optionsSubtotal + effectiveDeliveryFee - cappedCoupon;
+      menuSubtotal +
+      optionsSubtotal +
+      effectiveDeliveryFee +
+      effectivePackagingFee -
+      cappedCoupon;
 
     if (chosenPayMethod === 'alle_pay' && appState.walletBalance < totalAmount) {
       return {
@@ -1549,6 +1570,7 @@ export default function App() {
       menuSubtotal,
       optionsSubtotal,
       deliveryFee: effectiveDeliveryFee,
+      packagingFee: effectivePackagingFee,
       deliveryMethod,
       sharedDeliveryApplied: deliveryMethod === 'auto_bundle',
       reservationSlot: payload.reservationSlot,
@@ -1656,8 +1678,13 @@ export default function App() {
       menuSubtotal,
       'partner_direct'
     ).finalDeliveryFee;
+    const packagingFee = calculateStorePackagingFee(
+      targetStore,
+      menuSubtotal
+    ).finalPackagingFee;
     const b2bServiceFee = Math.round(menuSubtotal * B2B_SERVICE_FEE_RATE);
-    const totalAmount = menuSubtotal + deliveryFee + b2bServiceFee;
+    const totalAmount =
+      menuSubtotal + deliveryFee + packagingFee + b2bServiceFee;
 
     if (
       payload.paymentMethod === 'alle_pay' &&
@@ -1689,6 +1716,7 @@ export default function App() {
       menuSubtotal,
       optionsSubtotal: 0,
       deliveryFee,
+      packagingFee,
       reservationSlot: payload.reservationSlot,
       isB2B: true,
       b2bServiceFee,
@@ -2311,6 +2339,34 @@ export default function App() {
       ),
     }));
     showToast('매장 상생 배달비 정책이 저장되었습니다.');
+  };
+
+  const handleUpdateStorePackagingPolicy = (
+    storeId: string,
+    packagingFee: number,
+    freePackagingMinSubtotal?: number
+  ) => {
+    const safeFee = Math.min(
+      MAX_PACKAGING_FEE,
+      Math.max(0, Math.round(packagingFee))
+    );
+    const freeThreshold =
+      freePackagingMinSubtotal && freePackagingMinSubtotal > 0
+        ? Math.round(freePackagingMinSubtotal)
+        : undefined;
+    setAppState((prev) => ({
+      ...prev,
+      stores: prev.stores.map((s) =>
+        s.id === storeId
+          ? {
+              ...s,
+              packagingFee: safeFee,
+              freePackagingMinSubtotal: freeThreshold,
+            }
+          : s
+      ),
+    }));
+    showToast('매장 포장 용기 실비 정책이 저장되었습니다.');
   };
 
   const handleAddStorePromotion = (
@@ -3258,6 +3314,7 @@ export default function App() {
             storeCoupons={appState.storeCoupons}
             onSetMenuDiscountPercent={handleSetMenuDiscountPercent}
             onUpdateStoreDeliveryPolicy={handleUpdateStoreDeliveryPolicy}
+            onUpdateStorePackagingPolicy={handleUpdateStorePackagingPolicy}
             onAddStorePromotion={handleAddStorePromotion}
             onToggleStorePromotion={handleToggleStorePromotion}
             onDeleteStorePromotion={handleDeleteStorePromotion}

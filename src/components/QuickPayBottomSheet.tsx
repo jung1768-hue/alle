@@ -25,6 +25,7 @@ import {
 import { formatWon, getEffectiveMenuPrice } from '../utils/parser';
 import {
   calculateStoreDeliveryFee,
+  calculateStorePackagingFee,
   DELIVERY_METHOD_OPTIONS,
   estimateCompetitorSavings,
   getAvailableCouponsForStore,
@@ -199,14 +200,21 @@ export function QuickPayBottomSheet({
       deliveryMethod
     );
     const deliveryFee = deliveryFeeCalc.finalDeliveryFee;
+    const packagingFeeCalc = calculateStorePackagingFee(store, menuSubtotal);
+    const packagingFee = packagingFeeCalc.finalPackagingFee;
     const totalAmount =
-      menuSubtotal + optionsSubtotal + deliveryFee - couponDiscount;
+      menuSubtotal +
+      optionsSubtotal +
+      deliveryFee +
+      packagingFee -
+      couponDiscount;
 
     const savings = estimateCompetitorSavings({
       menuSubtotal,
       originalMenuSubtotal,
       deliveryFee,
       originalDeliveryFee: deliveryFeeCalc.baseFee,
+      packagingFee,
       couponDiscount,
       isSameStorePrice: allSameStorePrice,
     });
@@ -227,6 +235,8 @@ export function QuickPayBottomSheet({
       optionsSubtotal,
       deliveryFee,
       deliveryFeeCalc,
+      packagingFee,
+      packagingFeeCalc,
       bestCoupon,
       couponDiscount,
       totalAmount,
@@ -399,10 +409,20 @@ export function QuickPayBottomSheet({
                 );
               })}
             </div>
-            {computed.deliveryFeeCalc.nextTierLabel && (
-              <p className="text-[11px] font-semibold text-[#4E6E2A]">
-                {computed.deliveryFeeCalc.nextTierLabel}
-              </p>
+            {(computed.deliveryFeeCalc.nextTierLabel ||
+              computed.packagingFeeCalc.freePackagingLabel) && (
+              <div className="space-y-0.5">
+                {computed.deliveryFeeCalc.nextTierLabel && (
+                  <p className="text-[11px] font-semibold text-[#4E6E2A]">
+                    {computed.deliveryFeeCalc.nextTierLabel}
+                  </p>
+                )}
+                {computed.packagingFeeCalc.freePackagingLabel && (
+                  <p className="text-[11px] font-semibold text-[#4E6E2A]">
+                    💡 {computed.packagingFeeCalc.freePackagingLabel}
+                  </p>
+                )}
+              </div>
             )}
           </div>
 
@@ -511,6 +531,10 @@ export function QuickPayBottomSheet({
               {computed.deliveryFee === 0
                 ? '무료'
                 : formatWon(computed.deliveryFee)}
+              {' · '}
+              {computed.packagingFee === 0
+                ? '포장비 무료'
+                : `포장 실비 +${formatWon(computed.packagingFee)}`}
               )
             </span>
             <span className="os-kpi text-2xl font-bold text-[#4E6E2A]">

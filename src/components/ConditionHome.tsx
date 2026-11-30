@@ -48,7 +48,10 @@ import {
   getEffectiveMenuPrice,
   isStoreDeliverableToLocation,
 } from '../utils/parser';
-import { calculateStoreDeliveryFee } from '../utils/pricing';
+import {
+  calculateStoreDeliveryFee,
+  calculateStorePackagingFee,
+} from '../utils/pricing';
 import { startKoreanVoiceInput, type StopVoiceFn } from '../utils/voice';
 import { AlleBotIllustration, BARO_PARTNER_GEAR_SRC } from './AlleBrand';
 import { FoodImage } from './FoodImage';
@@ -279,6 +282,7 @@ interface QuickReorderPick {
   reasonBadge: string;
   subtotal: number;
   finalDeliveryFee: number;
+  finalPackagingFee: number;
   effectiveMinutes: number;
 }
 
@@ -488,6 +492,7 @@ export function ConditionHome({
         subtotal,
         'partner_direct'
       );
+      const packagingFeeInfo = calculateStorePackagingFee(store, subtotal);
 
       let reasonBadge = '동네 단골 추천';
       if (pastInfo && (weatherHits > 0 || timeHits > 0)) {
@@ -514,6 +519,7 @@ export function ConditionHome({
           reasonBadge,
           subtotal,
           finalDeliveryFee: feeInfo.finalDeliveryFee,
+          finalPackagingFee: packagingFeeInfo.finalPackagingFee,
           effectiveMinutes,
         },
       });
@@ -612,7 +618,11 @@ export function ConditionHome({
             price,
             'partner_direct'
           ).finalDeliveryFee;
-          return price + fee;
+          const packFee = calculateStorePackagingFee(
+            store,
+            price
+          ).finalPackagingFee;
+          return price + fee + packFee;
         })
       );
 
@@ -1008,7 +1018,8 @@ export function ConditionHome({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {contextualQuickPicks.map((pick) => {
-              const totalWithDelivery = pick.subtotal + pick.finalDeliveryFee;
+              const totalWithDelivery =
+                pick.subtotal + pick.finalDeliveryFee + pick.finalPackagingFee;
               return (
                 <article
                   key={pick.menu.id}
@@ -1064,7 +1075,7 @@ export function ConditionHome({
                           {formatWon(totalWithDelivery)}
                         </div>
                         <div className="text-[12.5px] sm:text-[13px] font-bold text-[#0F6B46] leading-tight mt-0.5">
-                          배달비 포함
+                          {pick.finalPackagingFee > 0 ? '배달·포장 포함' : '배달비 포함'}
                         </div>
                       </div>
 

@@ -115,6 +115,10 @@ export function loadDemoState(): {
         region: storeRest.region ?? seedStore?.region,
         deliveryFeeTiers:
           storeRest.deliveryFeeTiers ?? seedStore?.deliveryFeeTiers,
+        packagingFee: storeRest.packagingFee ?? seedStore?.packagingFee,
+        freePackagingMinSubtotal:
+          storeRest.freePackagingMinSubtotal ??
+          seedStore?.freePackagingMinSubtotal,
         rating: storeRest.rating ?? seedStore?.rating,
         reviewCount: storeRest.reviewCount ?? seedStore?.reviewCount,
         image:

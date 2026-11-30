@@ -866,6 +866,8 @@ export function CategoryBrowseView({
                     <span>·</span>
                     <span className="truncate font-semibold text-[#1A1D1A]">
                       {deliveryFeeText}
+                      {(store.packagingFee ?? 0) > 0 &&
+                        ` · 포장 ${formatWon(store.packagingFee!)}`}
                     </span>
                   </div>
                 </div>

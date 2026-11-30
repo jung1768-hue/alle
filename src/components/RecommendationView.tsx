@@ -27,7 +27,10 @@ import {
   ReviewReply,
 } from '../types/alle';
 import { formatWon, getEffectiveMenuPrice } from '../utils/parser';
-import { estimateCompetitorSavings } from '../utils/pricing';
+import {
+  calculateStorePackagingFee,
+  estimateCompetitorSavings,
+} from '../utils/pricing';
 import {
   buildRuleReviewSummary,
   checkServerGeminiAvailable,
@@ -226,23 +229,18 @@ export function RecommendationView({
     ? Math.min(rawCouponDiscount, effectiveMenuSubtotal)
     : 0;
 
+  const effectivePackagingCalc = activeMatch
+    ? calculateStorePackagingFee(activeMatch.store, effectiveMenuSubtotal)
+    : null;
+  const effectivePackagingFee = effectivePackagingCalc?.finalPackagingFee ?? 0;
+
   const finalEstimatedTotal = activeMatch
     ? effectiveMenuSubtotal +
       optionsSubtotal +
-      activeMatch.deliveryFee -
+      activeMatch.deliveryFee +
+      effectivePackagingFee -
       effectiveCouponDiscount
     : 0;
-
-  const savingsBreakdown = activeMatch
-    ? estimateCompetitorSavings({
-        menuSubtotal: effectiveMenuSubtotal,
-        originalMenuSubtotal,
-        deliveryFee: activeMatch.deliveryFee,
-        originalDeliveryFee: activeMatch.deliveryFee,
-        couponDiscount: effectiveCouponDiscount,
-        isSameStorePrice: activeMatch.isSameStorePrice,
-      })
-    : null;
 
   const sameStoreOtherMenus = useMemo(() => {
     if (!activeMatch || allMenus.length === 0) return [];
@@ -274,15 +272,32 @@ export function RecommendationView({
   );
 
   const combinedMenuSubtotal = effectiveMenuSubtotal + extraMenusSubtotal;
+  const combinedPackagingCalc = activeMatch
+    ? calculateStorePackagingFee(activeMatch.store, combinedMenuSubtotal)
+    : null;
+  const combinedPackagingFee = combinedPackagingCalc?.finalPackagingFee ?? 0;
   const combinedCouponDiscount = activeMatch
     ? Math.min(rawCouponDiscount, combinedMenuSubtotal)
     : 0;
   const combinedEstimatedTotal = activeMatch
     ? combinedMenuSubtotal +
       optionsSubtotal +
-      activeMatch.deliveryFee -
+      activeMatch.deliveryFee +
+      combinedPackagingFee -
       combinedCouponDiscount
     : 0;
+
+  const savingsBreakdown = activeMatch
+    ? estimateCompetitorSavings({
+        menuSubtotal: combinedMenuSubtotal,
+        originalMenuSubtotal: originalMenuSubtotal + extraMenusSubtotal,
+        deliveryFee: activeMatch.deliveryFee,
+        originalDeliveryFee: activeMatch.deliveryFee,
+        packagingFee: combinedPackagingFee,
+        couponDiscount: combinedCouponDiscount,
+        isSameStorePrice: activeMatch.isSameStorePrice,
+      })
+    : null;
 
   const adjustExtraMenuQty = (menu: MenuItem, delta: number) => {
     setExtraQtyByStoreMenu((prev) => {
@@ -501,6 +516,12 @@ export function RecommendationView({
                                 ? '매장 동일가'
                                 : '배달 포함'}
                           </span>
+                          <span aria-hidden="true"> · </span>
+                          <span>
+                            {(item.packagingFee ?? 0) === 0
+                              ? '포장비 무료'
+                              : `포장 실비 ${formatWon(item.packagingFee!)}`}
+                          </span>
                         </p>
                       </div>
 
@@ -687,6 +708,25 @@ export function RecommendationView({
                           +{formatWon(extraMenusSubtotal)}
                         </dd>
                       </div>
+                    )}
+                    <div className="flex items-center justify-between text-[#555E52]">
+                      <dt>
+                        포장 용기비 (실비
+                        {combinedPackagingCalc?.waivedByThreshold
+                          ? ' · 일정 금액 이상 무료'
+                          : ''}
+                        )
+                      </dt>
+                      <dd className="font-mono tabular-nums">
+                        {combinedPackagingFee === 0
+                          ? '무료 (0원)'
+                          : `+${formatWon(combinedPackagingFee)}`}
+                      </dd>
+                    </div>
+                    {combinedPackagingCalc?.freePackagingLabel && (
+                      <p className="text-xs font-semibold text-[#4E6E2A] bg-white px-2.5 py-1 rounded-lg border border-[#D4E1C5]">
+                        💡 {combinedPackagingCalc.freePackagingLabel}
+                      </p>
                     )}
                     <div className="flex items-center justify-between text-[#555E52]">
                       <dt>배달비</dt>

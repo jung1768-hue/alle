@@ -26,7 +26,11 @@ import {
 } from '../types/alle';
 import { buildRuleReviewSummary } from '../utils/gemini';
 import { formatWon, getEffectiveMenuPrice } from '../utils/parser';
-import { calculateStoreDeliveryFee } from '../utils/pricing';
+import {
+  calculateStoreDeliveryFee,
+  calculateStorePackagingFee,
+  formatStorePackagingSummary,
+} from '../utils/pricing';
 import { FoodImage } from './FoodImage';
 
 interface StoreMenuModalProps {
@@ -235,15 +239,23 @@ export function StoreMenuModal({
     const feeCalc = store
       ? calculateStoreDeliveryFee(store, menuSubtotal, 'partner_direct')
       : null;
+    const packagingCalc = store
+      ? calculateStorePackagingFee(store, menuSubtotal)
+      : null;
     const deliveryFee = feeCalc?.finalDeliveryFee ?? 0;
+    const packagingFee = packagingCalc?.finalPackagingFee ?? 0;
     const grandTotal =
-      draftItems.length > 0 ? menuSubtotal + optionsSubtotal + deliveryFee : 0;
+      draftItems.length > 0
+        ? menuSubtotal + optionsSubtotal + deliveryFee + packagingFee
+        : 0;
 
     return {
       menuSubtotal,
       optionsSubtotal,
       totalQty,
       deliveryFee,
+      packagingFee,
+      freePackagingLabel: packagingCalc?.freePackagingLabel ?? null,
       nextTierLabel: feeCalc?.nextTierLabel ?? null,
       tierSavings: feeCalc?.tierSavings ?? 0,
       grandTotal,
@@ -565,6 +577,10 @@ export function StoreMenuModal({
                 배달비 {store.deliveryFee === 0 ? '무료' : formatWon(store.deliveryFee)}
               </span>
               <span>·</span>
+              <span className="font-semibold text-[#3D5720]">
+                {formatStorePackagingSummary(store)}
+              </span>
+              <span>·</span>
               <span className="font-bold text-[#3D5720]">
                 최소주문 없음 · 1개도 배달
               </span>
@@ -768,11 +784,15 @@ export function StoreMenuModal({
 
         {/* Sticky Bottom Action Bar */}
         <div className="px-4 sm:px-5 py-3 bg-white border-t border-[#E8ECE4] space-y-2.5 shrink-0">
-          {draftItems.length > 0 && totals.nextTierLabel && (
-            <p className="text-[11px] font-bold text-[#3D5720] bg-[#EAF1E2] px-3 py-1 rounded-xl text-center">
-              💡 {totals.nextTierLabel}
-            </p>
-          )}
+          {draftItems.length > 0 &&
+            (totals.nextTierLabel || totals.freePackagingLabel) && (
+              <p className="text-[11px] font-bold text-[#3D5720] bg-[#EAF1E2] px-3 py-1 rounded-xl text-center">
+                💡{' '}
+                {[totals.nextTierLabel, totals.freePackagingLabel]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+            )}
           {draftItems.length > 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-semibold text-[#1A1D1A]">
@@ -786,6 +806,9 @@ export function StoreMenuModal({
                   <strong className="ml-1 text-[#4E6E2A]">
                     (상생 -{formatWon(totals.tierSavings)})
                   </strong>
+                )}
+                {totals.packagingFee > 0 && (
+                  <span> · 포장 실비 {formatWon(totals.packagingFee)}</span>
                 )}
               </span>
               <span className="font-mono font-extrabold text-base text-[#4E6E2A] tabular-nums">

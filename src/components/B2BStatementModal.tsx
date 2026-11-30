@@ -58,6 +58,15 @@ export function B2BStatementModal({
       spec: `${order.servings}인분 · 매장 동일가`,
       gross: order.menuSubtotal,
     },
+    ...((order.packagingFee ?? 0) > 0
+      ? [
+          {
+            name: '포장 용기비 (실비)',
+            spec: '수수료 0% · 점주 실비 정산',
+            gross: order.packagingFee ?? 0,
+          },
+        ]
+      : []),
     {
       name: '배달 배송비',
       spec: order.reservationSlot || 'B2B 예약 배송',

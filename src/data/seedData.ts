@@ -343,7 +343,7 @@ export const INITIAL_ZERO_CLICK_ROUTINE: ZeroClickRoutine = {
   title: '매주 금요일 퇴근길 자동 제안',
 };
 
-export const INITIAL_STORES: Store[] = [
+export const RAW_INITIAL_STORES: Store[] = [
   // 1. 한식 / 국밥 / 찜
   {
     id: 's1',
@@ -879,6 +879,88 @@ export const INITIAL_STORES: Store[] = [
   ...BEOMEO_STORES,
   ...DAEGU_ALL_STORES,
 ];
+
+const EXPLICIT_PACKAGING_POLICIES: Record<
+  string,
+  { packagingFee: number; freePackagingMinSubtotal?: number }
+> = {
+  s1: { packagingFee: 500, freePackagingMinSubtotal: 15000 },
+  s2: { packagingFee: 1000, freePackagingMinSubtotal: 20000 },
+  s34: { packagingFee: 500, freePackagingMinSubtotal: 15000 },
+  s35: { packagingFee: 1000, freePackagingMinSubtotal: 20000 },
+  s36: { packagingFee: 0 },
+};
+
+function hashStoreId(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i += 1) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % 100;
+}
+
+function applyDefaultPackagingPolicy(stores: Store[]): Store[] {
+  return stores.map((store) => {
+    if (store.packagingFee !== undefined) {
+      return store;
+    }
+
+    const explicit = EXPLICIT_PACKAGING_POLICIES[store.id];
+    if (explicit) {
+      return {
+        ...store,
+        packagingFee: explicit.packagingFee,
+        freePackagingMinSubtotal: explicit.freePackagingMinSubtotal,
+      };
+    }
+
+    const catText = `${store.categoryGroup ?? ''} ${store.category}`;
+    if (/(카페|디저트|편의점|장보기|베이커리|커피)/.test(catText)) {
+      return {
+        ...store,
+        packagingFee: 0,
+      };
+    }
+
+    const bucket = hashStoreId(store.id);
+    if (/(국밥|찌개|탕|찜|전골|마라|짬뽕|해장|순두부|설렁탕|곰탕|칼국수|감자탕)/.test(catText)) {
+      if (bucket < 50) {
+        return {
+          ...store,
+          packagingFee: 1000,
+          freePackagingMinSubtotal: 20000,
+        };
+      }
+      if (bucket < 80) {
+        return {
+          ...store,
+          packagingFee: 500,
+          freePackagingMinSubtotal: 15000,
+        };
+      }
+      return {
+        ...store,
+        packagingFee: 0,
+      };
+    }
+
+    if (bucket < 50) {
+      return {
+        ...store,
+        packagingFee: 0,
+      };
+    }
+    return {
+      ...store,
+      packagingFee: 500,
+      freePackagingMinSubtotal: 15000,
+    };
+  });
+}
+
+export const INITIAL_STORES: Store[] =
+  applyDefaultPackagingPolicy(RAW_INITIAL_STORES);
 
 const BASE_INITIAL_MENUS: MenuItem[] = [
   // --- 한식 / 국밥 / 찜 ---

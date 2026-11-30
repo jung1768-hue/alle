@@ -6,7 +6,11 @@ import {
   SavedLocation,
   Store,
 } from '../types/alle';
-import { calculateStoreDeliveryFee, estimateCompetitorSavings } from './pricing';
+import {
+  calculateStoreDeliveryFee,
+  calculateStorePackagingFee,
+  estimateCompetitorSavings,
+} from './pricing';
 
 interface TagSynonymEntry {
   /** Substring or exact patterns (length >= 2) */
@@ -888,7 +892,11 @@ export function evaluateRecommendations(
       menuSubtotal,
       'partner_direct'
     ).finalDeliveryFee;
-    const estimatedTotal = menuSubtotal + deliveryFee;
+    const packagingFee = calculateStorePackagingFee(
+      store,
+      menuSubtotal
+    ).finalPackagingFee;
+    const estimatedTotal = menuSubtotal + deliveryFee + packagingFee;
 
     if (condition.maxBudget !== null && estimatedTotal > condition.maxBudget) {
       reasons.push(
@@ -998,6 +1006,7 @@ export function evaluateRecommendations(
       originalMenuSubtotal: menu.pricePerPerson * validServings,
       deliveryFee,
       originalDeliveryFee: store.deliveryFee,
+      packagingFee,
       couponDiscount: 0,
       isSameStorePrice,
     });
@@ -1064,6 +1073,7 @@ export function evaluateRecommendations(
         servings: validServings,
         menuSubtotal,
         deliveryFee,
+        packagingFee,
         estimatedTotal,
         effectiveMinutes,
         matchedTags,

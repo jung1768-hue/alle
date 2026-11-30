@@ -1095,6 +1095,8 @@ export function OrderStatusView({
                       {order.paymentMethodLabel && ` · ${order.paymentMethodLabel}`}
                       {order.reservationSlot && ` · 도착 예약: ${order.reservationSlot}`}
                       {order.sharedDeliveryApplied && ' · 자동 묶음배송'}
+                      {(order.packagingFee ?? 0) > 0 &&
+                        ` · 포장 실비 ${formatWon(order.packagingFee!)}`}
                       {order.selectedOptionNames.length > 0 &&
                         ` · 옵션: ${order.selectedOptionNames.join(', ')}`}
                       {order.customerNote && ` · 메모: ${order.customerNote}`}

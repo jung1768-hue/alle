@@ -20,6 +20,9 @@ export const ALLE_PAY_FEE_RATE = 0.015;
 /** B2B 기업 식대 정산·관제 서비스 이용료율 (3.5%) */
 export const B2B_SERVICE_FEE_RATE = 0.035;
 
+/** 건당 포장 용기 실비 최대 상한 (원) - 이중가격 편법 인상 차단 */
+export const MAX_PACKAGING_FEE = 1500;
+
 function formatWonInline(amount: number): string {
   return `${Math.round(amount).toLocaleString('ko-KR')}원`;
 }
@@ -147,6 +150,75 @@ export function calculateStoreDeliveryFee(
     nextTierLabel,
     etaDeltaMinutes,
   };
+}
+
+export interface StorePackagingFeeCalculation {
+  basePackagingFee: number;
+  freeThreshold: number | null;
+  waivedByThreshold: boolean;
+  finalPackagingFee: number;
+  packagingSavings: number;
+  amountToFree: number;
+  freePackagingLabel: string | null;
+}
+
+/**
+ * Calculates per-order transparent packaging cost (capped at MAX_PACKAGING_FEE and optionally waived at/above minSubtotal).
+ */
+export function calculateStorePackagingFee(
+  store: Pick<Store, 'packagingFee' | 'freePackagingMinSubtotal'>,
+  menuSubtotal: number
+): StorePackagingFeeCalculation {
+  const basePackagingFee = Math.min(
+    MAX_PACKAGING_FEE,
+    Math.max(0, Math.round(store.packagingFee ?? 0))
+  );
+  const freeThreshold =
+    store.freePackagingMinSubtotal && store.freePackagingMinSubtotal > 0
+      ? Math.round(store.freePackagingMinSubtotal)
+      : null;
+  const waivedByThreshold =
+    basePackagingFee > 0 &&
+    freeThreshold !== null &&
+    menuSubtotal >= freeThreshold;
+  const finalPackagingFee = waivedByThreshold ? 0 : basePackagingFee;
+  const packagingSavings = Math.max(0, basePackagingFee - finalPackagingFee);
+  const amountToFree =
+    basePackagingFee > 0 && freeThreshold !== null && !waivedByThreshold
+      ? Math.max(0, freeThreshold - menuSubtotal)
+      : 0;
+  const freePackagingLabel =
+    amountToFree > 0
+      ? `${formatWonInline(amountToFree)} 더 담으면 포장비 무료!`
+      : null;
+
+  return {
+    basePackagingFee,
+    freeThreshold,
+    waivedByThreshold,
+    finalPackagingFee,
+    packagingSavings,
+    amountToFree,
+    freePackagingLabel,
+  };
+}
+
+/**
+ * Formats a store's packaging cost policy for compact display.
+ */
+export function formatStorePackagingSummary(
+  store: Pick<Store, 'packagingFee' | 'freePackagingMinSubtotal'>
+): string {
+  const fee = Math.min(
+    MAX_PACKAGING_FEE,
+    Math.max(0, Math.round(store.packagingFee ?? 0))
+  );
+  if (fee <= 0) return '포장비 무료';
+  const freeMin = store.freePackagingMinSubtotal;
+  if (freeMin && freeMin > 0) {
+    return `포장 실비 ${formatWonInline(fee)} (${formatWonInline(freeMin)}↑ 무료)`;
+  }
+  return `포장 실비 ${formatWonInline(fee)}`;
 }
 
 /**
@@ -336,6 +408,7 @@ export function estimateCompetitorSavings(params: {
   originalMenuSubtotal: number;
   deliveryFee: number;
   originalDeliveryFee: number;
+  packagingFee?: number;
   couponDiscount: number;
   isSameStorePrice: boolean;
 }): CompetitorSavingsBreakdown {
@@ -350,12 +423,14 @@ export function estimateCompetitorSavings(params: {
     0,
     params.originalDeliveryFee - params.deliveryFee
   );
+  const packagingFee = Math.max(0, Math.round(params.packagingFee ?? 0));
   const couponDiscount = Math.max(0, Math.round(params.couponDiscount));
-  const totalSaved =
+  const rawSaved =
     dualPriceAvoided + closingSavings + deliverySavings + couponDiscount;
+  const totalSaved = Math.max(0, rawSaved - packagingFee);
   const alleNet = Math.max(
     0,
-    params.menuSubtotal + params.deliveryFee - couponDiscount
+    params.menuSubtotal + params.deliveryFee + packagingFee - couponDiscount
   );
   const competitorEstimatedTotal = alleNet + totalSaved;
 
@@ -425,6 +500,7 @@ export function calculateMonthlySavings(
       originalMenuSubtotal: Math.max(originalMenuSubtotal, order.menuSubtotal),
       deliveryFee: order.deliveryFee,
       originalDeliveryFee,
+      packagingFee: order.packagingFee ?? 0,
       couponDiscount: order.couponDiscount,
       isSameStorePrice: isSameStore || (order.estimatedSavings ?? 0) > 0,
     });

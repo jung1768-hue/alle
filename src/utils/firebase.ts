@@ -149,6 +149,9 @@ function normalizeRemoteSharedState(
       ...s,
       region: s.region ?? seedStore?.region,
       deliveryFeeTiers: s.deliveryFeeTiers ?? seedStore?.deliveryFeeTiers,
+      packagingFee: s.packagingFee ?? seedStore?.packagingFee,
+      freePackagingMinSubtotal:
+        s.freePackagingMinSubtotal ?? seedStore?.freePackagingMinSubtotal,
       image: resolveBundledImage(s.image) || seedStore?.image || s.image,
     };
   });

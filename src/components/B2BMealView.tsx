@@ -30,6 +30,7 @@ import {
 import {
   B2B_SERVICE_FEE_RATE,
   calculateStoreDeliveryFee,
+  calculateStorePackagingFee,
 } from '../utils/pricing';
 import { B2BStatementModal } from './B2BStatementModal';
 import { FoodImage } from './FoodImage';
@@ -200,8 +201,11 @@ export function B2BMealView({
     ? calculateStoreDeliveryFee(selectedB2bStore, b2bSubtotal, 'partner_direct')
         .finalDeliveryFee
     : 0;
+  const b2bPackagingFee = selectedB2bStore
+    ? calculateStorePackagingFee(selectedB2bStore, b2bSubtotal).finalPackagingFee
+    : 0;
   const b2bServiceFee = Math.round(b2bSubtotal * B2B_SERVICE_FEE_RATE);
-  const b2bTotal = b2bSubtotal + b2bDeliveryFee + b2bServiceFee;
+  const b2bTotal = b2bSubtotal + b2bDeliveryFee + b2bPackagingFee + b2bServiceFee;
 
   const paymentOptions: Array<{
     id: PaymentMethod;
@@ -946,6 +950,14 @@ export function B2BMealView({
                     </dt>
                     <dd className="font-mono tabular-nums text-[#1A1D1A]">
                       {formatWon(b2bSubtotal)}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between text-[#687064]">
+                    <dt>포장 용기비 (실비)</dt>
+                    <dd className="font-mono tabular-nums">
+                      {b2bPackagingFee === 0
+                        ? '무료 (0원)'
+                        : `+${formatWon(b2bPackagingFee)}`}
                     </dd>
                   </div>
                   <div className="flex justify-between text-[#687064]">
